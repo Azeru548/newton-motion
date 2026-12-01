@@ -1,0 +1,58 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache: true
+
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test
+        run: go test ./...
+
+      - name: build (CGO-free)
+        run: CGO_ENABLED=0 go build ./...
+
+      - name: build binary
+        run: CGO_ENABLED=0 go build -o bin/newton ./cmd/newton
+
+      # AC5: no FFmpeg required for doctor --offline, which must exit 0.
+      - name: doctor smoke test
+        run: |
+          export NEWTON_HOME="$(mktemp -d)"
+          go run ./cmd/newton doctor --offline
+
+  race:
+    name: race (linux, cgo)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache: true
+      # Plan A18: -race needs cgo, so it runs in one Linux job only; the
+      # product build above stays CGO-free on every platform.
+      - name: go test -race
+        run: CGO_ENABLED=1 go test -race ./internal/store/... ./internal/app/...

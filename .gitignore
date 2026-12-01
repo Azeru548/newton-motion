@@ -1,0 +1,10 @@
+# Build outputs
+/bin/
+*.exe
+
+# Agent state
+.freebuff/
+
+# Spike build artifacts and generated output (large binaries/databases, not source)
+spikes/*/bin/
+spikes/*/out/
