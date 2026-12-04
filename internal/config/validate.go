@@ -21,7 +21,38 @@ const (
 	minCRF        = 0
 	maxCRF        = 51
 	maxNameLength = 64
+	// minASRTimeoutMS and maxASRTimeoutMS bound one transcription request.
+	minASRTimeoutMS = 1000
+	maxASRTimeoutMS = 1_800_000
 )
+
+// urlProblem validates an http(s) URL without importing net/url into the
+// package's hot path; the ASR adapter parses it again for real.
+func urlProblem(raw string) string {
+	if !strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://") {
+		return "must start with http:// or https://"
+	}
+	if strings.ContainsAny(raw, " \t\n") {
+		return "must not contain whitespace"
+	}
+	return ""
+}
+
+// isEnvName accepts the portable subset of environment variable names.
+func isEnvName(name string) bool {
+	for i, r := range name {
+		switch {
+		case r == '_', r >= 'A' && r <= 'Z', r >= 'a' && r <= 'z':
+		case r >= '0' && r <= '9':
+			if i == 0 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return name != ""
+}
 
 // Validate checks every field that is set and returns all failures joined, so
 // one run reports every bad key instead of one per attempt (plan §6.3). Keys
@@ -109,6 +140,26 @@ func (c Config) validate(label func(key string) string) error {
 	if c.Analysis.ScdetThreshold < 0 || c.Analysis.ScdetThreshold > maxScdet {
 		add("analysis.scdet_threshold", "must be 0-%d, got %d",
 			maxScdet, c.Analysis.ScdetThreshold)
+	}
+
+	// ASR is optional. When a base URL is set, the rest of the section must be
+	// usable: a half-configured endpoint fails at load, not mid-ingestion.
+	if c.ASR.BaseURL != "" {
+		if problem := urlProblem(c.ASR.BaseURL); problem != "" {
+			add("asr.base_url", "%s", problem)
+		}
+		if strings.TrimSpace(c.ASR.Model) == "" {
+			add("asr.model", "must not be empty when asr.base_url is set")
+		}
+	}
+	if strings.TrimSpace(c.ASR.APIKeyEnv) != "" && !isEnvName(c.ASR.APIKeyEnv) {
+		add("asr.api_key_env", "must be an environment variable name, got %q", c.ASR.APIKeyEnv)
+	}
+	if len([]rune(c.ASR.Language)) > 8 {
+		add("asr.language", "must be at most 8 characters, got %d", len([]rune(c.ASR.Language)))
+	}
+	if c.ASR.TimeoutMS < minASRTimeoutMS || c.ASR.TimeoutMS > maxASRTimeoutMS {
+		add("asr.timeout_ms", "must be %d-%d, got %d", minASRTimeoutMS, maxASRTimeoutMS, c.ASR.TimeoutMS)
 	}
 
 	switch c.Index.VectorBackend {

@@ -1,0 +1,403 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"newton/internal/asr/openaicompat"
+	"newton/internal/config"
+	"newton/internal/domain"
+	"newton/internal/embed"
+	"newton/internal/index/vec"
+	"newton/internal/media/ffmpeg"
+	"newton/internal/media/ffprobe"
+	"newton/internal/ports"
+	"newton/internal/store/sqlite"
+)
+
+// ImportRequest is the validated input of `newton ref add`.
+type ImportRequest struct {
+	// Path is the local source file.
+	Path string
+	// ProjectRef is --project or the project file's id; ingestion needs a
+	// project because rights and search are project-scoped.
+	ProjectRef string
+	Rights     domain.Rights
+	// Reanalyze re-runs the pipeline for an already-registered source. Without
+	// it, adding the same bytes is a no-op that returns the existing row,
+	// which is what makes ingestion idempotent.
+	Reanalyze bool
+	// Level overrides analysis.level for this reference.
+	Level config.AnalysisLevel
+	// NoSpeech skips the optional transcription stage even when ASR is
+	// configured.
+	NoSpeech bool
+}
+
+// StageStatus is one stage's outcome, in pipeline order.
+type StageStatus struct {
+	Stage      string `json:"stage"`
+	State      string `json:"state"`
+	Detail     string `json:"detail,omitempty"`
+	DurationMS int64  `json:"duration_ms"`
+	Cached     bool   `json:"cached,omitempty"`
+}
+
+// ImportResult is what `ref add` and `analyze` return.
+type ImportResult struct {
+	Reference domain.Reference `json:"reference"`
+	Created   bool             `json:"created"`
+	Segments  int              `json:"segments"`
+	Keyframes int              `json:"keyframes"`
+	Stages    []StageStatus    `json:"stages"`
+	Degraded  bool             `json:"degraded"`
+}
+
+// ReferenceDetail is the full read model of one reference.
+type ReferenceDetail struct {
+	Reference  domain.Reference       `json:"reference"`
+	Segments   []domain.Segment       `json:"segments"`
+	Scenes     []domain.SceneAnalysis `json:"scenes"`
+	Transcript *domain.TranscriptPayload
+	Stages     []StageStatus          `json:"stages"`
+	Keyframes  []domain.Keyframe      `json:"keyframes"`
+}
+
+// ImportReference registers a source file, probes it and runs the analysis
+// pipeline. The order is a decision (§7.2): the bytes are hashed and stored
+// before anything is written, the reference row is created before analysis so a
+// crash leaves a resumable row rather than an orphaned blob, and the status
+// moves through real states instead of a string convention.
+func (s *Service) ImportReference(ctx context.Context, req ImportRequest) (ImportResult, error) {
+	if err := ctx.Err(); err != nil {
+		return ImportResult{}, domain.E(domain.CodeCanceled, "import: context done").WithCause(err)
+	}
+	path, err := resolveSourcePath(req.Path)
+	if err != nil {
+		return ImportResult{}, err
+	}
+	project, err := s.OpenProject(ctx, req.ProjectRef)
+	if err != nil {
+		return ImportResult{}, err
+	}
+	rights := req.Rights
+	if rights.License == "" {
+		rights.License = "unspecified"
+	}
+	if err := rights.Validate(); err != nil {
+		return ImportResult{}, err
+	}
+
+	file, err := os.Open(path)
+	if err != nil {
+		return ImportResult{}, domain.E(domain.CodeValidation, "cannot read %s", path).
+			WithDetail("%v", err).
+			WithCause(err)
+	}
+	blob, putErr := s.blobs.Put(ctx, file)
+	closeErr := file.Close()
+	if putErr != nil {
+		return ImportResult{}, putErr
+	}
+	if closeErr != nil {
+		return ImportResult{}, domain.E(domain.CodeInternal, "close %s", path).WithCause(closeErr)
+	}
+
+	db, err := s.DB(ctx)
+	if err != nil {
+		return ImportResult{}, err
+	}
+	existing, found, err := db.References().GetBySHA(ctx, project.ID, blob.Hex())
+	if err != nil {
+		return ImportResult{}, err
+	}
+	if found && !req.Reanalyze {
+		segments, err := db.Segments().CountForReference(ctx, existing.ID)
+		if err != nil {
+			return ImportResult{}, err
+		}
+		return ImportResult{Reference: existing, Created: false, Segments: segments,
+			Degraded: existing.Status == domain.ReferenceDegraded}, nil
+	}
+
+	ref := domain.Reference{
+		ID:        domain.NewReferenceID(),
+		ProjectID: project.ID,
+		Kind:      domain.ReferenceVideo,
+		SourceURI: path,
+		SHA256:    blob.Hex(),
+		Bytes:     blob.Size,
+		Status:    domain.ReferenceRegistered,
+		Rights:    rights,
+		CreatedAt: domain.Millis(s.clock.Now().UnixMilli()),
+	}
+	if found {
+		// Re-analysis keeps the identity: segments, embeddings and citations
+		// must not change because a user asked for a better pass.
+		ref = existing
+		ref.SourceURI = path
+		if err := db.SetStatus(ctx, ref.ID, domain.ReferenceAnalyzing); err != nil {
+			return ImportResult{}, err
+		}
+	} else {
+		if err := db.References().Create(ctx, ref); err != nil {
+			return ImportResult{}, err
+		}
+	}
+
+	result, err := s.analyzeReference(ctx, ref, blob, AnalyzeOptions{
+		Level:    req.Level,
+		NoSpeech: req.NoSpeech,
+	})
+	if err != nil {
+		_ = db.SetStatus(context.WithoutCancel(ctx), ref.ID, domain.ReferenceFailed)
+		return ImportResult{}, err
+	}
+	result.Created = !found
+	return result, nil
+}
+
+// resolveSourcePath validates the source before any database work.
+func resolveSourcePath(raw string) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return "", domain.E(domain.CodeValidation, "no source path given").
+			WithHint("pass a video file, e.g. newton ref add clip.mp4")
+	}
+	abs, err := filepath.Abs(raw)
+	if err != nil {
+		return "", domain.E(domain.CodeValidation, "cannot resolve %q", raw).WithCause(err)
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", domain.E(domain.CodeValidation, "%s does not exist", raw)
+		}
+		return "", domain.E(domain.CodeValidation, "cannot inspect %s", raw).WithCause(err)
+	}
+	if info.IsDir() {
+		return "", domain.E(domain.CodeValidation, "%s is a directory", raw).
+			WithHint("pass a video file; directory import is not part of Phase 1")
+	}
+	if info.Size() == 0 {
+		return "", domain.E(domain.CodeValidation, "%s is empty", raw)
+	}
+	return abs, nil
+}
+
+// ListReferences returns a project's references, newest first.
+func (s *Service) ListReferences(ctx context.Context, projectRef string) ([]domain.Reference, error) {
+	project, err := s.OpenProject(ctx, projectRef)
+	if err != nil {
+		return nil, err
+	}
+	db, err := s.DB(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return db.References().List(ctx, project.ID)
+}
+
+// GetReference loads one reference with its segments, scene analyses and stage
+// checkpoints. It is a read: it never re-runs analysis.
+func (s *Service) GetReference(ctx context.Context, id string) (ReferenceDetail, error) {
+	refID, err := parseReferenceID(id)
+	if err != nil {
+		return ReferenceDetail{}, err
+	}
+	db, err := s.DB(ctx)
+	if err != nil {
+		return ReferenceDetail{}, err
+	}
+	ref, err := db.References().Get(ctx, refID)
+	if err != nil {
+		return ReferenceDetail{}, err
+	}
+	segments, err := db.Segments().ListForReference(ctx, refID)
+	if err != nil {
+		return ReferenceDetail{}, err
+	}
+	observations, err := db.Observations().ListForReference(ctx, refID)
+	if err != nil {
+		return ReferenceDetail{}, err
+	}
+	detail := ReferenceDetail{Reference: ref, Segments: segments}
+	for _, obs := range observations {
+		switch obs.Kind {
+		case domain.ObservationComposition:
+			var scene domain.SceneAnalysis
+			if err := json.Unmarshal(obs.Payload, &scene); err != nil {
+				return ReferenceDetail{}, domain.E(domain.CodeInternal,
+					"decode scene for segment %s: %v", obs.SegmentID, err).WithCause(err)
+			}
+			detail.Scenes = append(detail.Scenes, scene)
+		case domain.ObservationTranscript:
+			var transcript domain.TranscriptPayload
+			if err := json.Unmarshal(obs.Payload, &transcript); err != nil {
+				return ReferenceDetail{}, domain.E(domain.CodeInternal,
+					"decode transcript for %s: %v", obs.SegmentID, err).WithCause(err)
+			}
+			detail.Transcript = &transcript
+		}
+	}
+	runs, err := db.Jobs().Stages(ctx, sqliteIngestJobID(refID))
+	if err != nil {
+		return ReferenceDetail{}, err
+	}
+	detail.Stages = stageStatuses(runs)
+	detail.Keyframes = keyframesFromRuns(runs)
+	return detail, nil
+}
+
+// DeleteReference removes a reference and everything derived from it. The
+// artifacts stay in the blob store until GC, because their liveness is derived
+// from the rows that just disappeared (decision A6).
+func (s *Service) DeleteReference(ctx context.Context, id string) error {
+	refID, err := parseReferenceID(id)
+	if err != nil {
+		return err
+	}
+	db, err := s.DB(ctx)
+	if err != nil {
+		return err
+	}
+	// The row delete cascades to segments, observations and embeddings, which
+	// is what the schema declares; the exact index reloads on its next Ensure,
+	// so there is nothing else to keep in step.
+	return db.References().Delete(ctx, refID)
+}
+
+func parseReferenceID(raw string) (domain.ReferenceID, error) {
+	id, err := domain.ParseReferenceID(strings.TrimSpace(raw))
+	if err != nil {
+		return "", domain.E(domain.CodeValidation, "invalid reference id %q", raw).
+			WithDetail("%s", firstMessage(err)).
+			WithHint("reference ids look like ref_<26 uppercase Crockford characters>")
+	}
+	return id, nil
+}
+
+// newProber and newMedia return the media adapters. They resolve the binaries on
+// every call: a missing FFmpeg is reported with an install hint at the point of
+// use, and a long-lived process does not hold a stale path after an upgrade.
+func (s *Service) newProber() (ports.Prober, error) { return ffprobe.New("") }
+
+func (s *Service) newMedia() (*ffmpeg.Runner, error) { return ffmpeg.New("") }
+
+// newTranscriber returns nil when ASR is not configured; the speech stage then
+// reports `skipped` instead of degrading the reference with a fabricated error.
+func (s *Service) newTranscriber() (ports.Transcriber, error) {
+	cfg := s.cfg.Config.ASR
+	if !cfg.Enabled() {
+		return nil, nil
+	}
+	key := ""
+	if cfg.APIKeyEnv != "" {
+		key = os.Getenv(cfg.APIKeyEnv)
+	}
+	client, err := openaicompat.New(openaicompat.Options{
+		BaseURL:  cfg.BaseURL,
+		Model:    cfg.Model,
+		APIKey:   key,
+		Language: cfg.Language,
+		Timeout:  timeMillis(cfg.TimeoutMS),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return client, nil
+}
+
+// vectorIndex returns the exact index, loaded for the embedder's identity.
+func (s *Service) vectorIndex(ctx context.Context) (ports.VectorIndex, ports.Embedder, error) {
+	db, err := s.DB(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	embedder := embed.NewHash(embed.DefaultDim)
+	s.mu.Lock()
+	if s.index == nil {
+		s.index = vec.New(db)
+	}
+	index := s.index
+	s.mu.Unlock()
+	if err := index.Ensure(ctx, embedder.Identity()); err != nil {
+		return nil, nil, err
+	}
+	return index, embedder, nil
+}
+
+// sceneEmbeddingText turns a scene into the text the index embeds. It includes
+// the transcript slice because that is the only free-text signal Phase 1 has.
+func sceneEmbeddingText(scene domain.SceneAnalysis) string {
+	parts := []string{
+		"shot", string(scene.Composition.ShotSize),
+		"motion", string(scene.Motion.Category),
+		"energy", energyWord(scene.Energy.Mean),
+		string(scene.TransitionIn), string(scene.TransitionOut),
+		strings.Join(scene.Tags, " "),
+		strings.Join(scene.Composition.DominantColors, " "),
+		scene.Audio.Speech,
+	}
+	return strings.Join(parts, " ")
+}
+
+func energyWord(v float64) string {
+	switch {
+	case v < 0.02:
+		return "low"
+	case v < 0.08:
+		return "medium"
+	default:
+		return "high"
+	}
+}
+
+// sqliteIngestJobID mirrors sqlite.IngestJobID without app importing the store's
+// naming rule twice: the function is the single source of truth.
+func sqliteIngestJobID(ref domain.ReferenceID) string { return "ingest:" + ref.ID.String() }
+
+// timeMillis converts a configured millisecond duration.
+func timeMillis(ms int) time.Duration {
+	if ms <= 0 {
+		return 0
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+// stageStatuses maps persisted checkpoints back to the CLI shape.
+func stageStatuses(runs []sqlite.StageRun) []StageStatus {
+	out := make([]StageStatus, 0, len(runs))
+	for _, run := range runs {
+		status := StageStatus{Stage: run.Stage, State: run.State, Detail: run.Artifact.Error}
+		if run.StartedAt != nil && run.FinishedAt != nil {
+			status.DurationMS = int64(*run.FinishedAt - *run.StartedAt)
+		}
+		out = append(out, status)
+	}
+	return out
+}
+
+func keyframesFromRuns(runs []sqlite.StageRun) []domain.Keyframe {
+	for _, run := range runs {
+		if run.Stage != StageKeyframes {
+			continue
+		}
+		var frames []domain.Keyframe
+		if err := json.Unmarshal(run.Artifact.Data, &frames); err != nil {
+			return nil
+		}
+		for i := range frames {
+			ref, err := domain.ParseBlobRef(frames[i].SHA256, frames[i].Bytes)
+			if err == nil {
+				frames[i].Blob = ref
+			}
+		}
+		return frames
+	}
+	return nil
+}

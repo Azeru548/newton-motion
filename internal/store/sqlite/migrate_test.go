@@ -28,8 +28,10 @@ func TestMigrateFromEmpty(t *testing.T) {
 		`SELECT COUNT(*), MAX(applied_at) FROM schema_version`).Scan(&rows, &appliedAt); err != nil {
 		t.Fatalf("read schema_version: %v", err)
 	}
-	if rows != 1 {
-		t.Fatalf("schema_version rows = %d, want exactly 1", rows)
+	// One row per applied migration, not one row total: the table is an audit
+	// log, and 0002_reference_media.sql is a second migration.
+	if rows != int64(LatestVersion()) {
+		t.Fatalf("schema_version rows = %d, want %d (one per migration)", rows, LatestVersion())
 	}
 	if want := fixedTime.UnixMilli(); appliedAt != want {
 		t.Fatalf("applied_at = %d, want the injected clock's %d", appliedAt, want)
@@ -66,8 +68,8 @@ func TestMigrateIsIdempotent(t *testing.T) {
 		`SELECT COUNT(*), MAX(applied_at) FROM schema_version`).Scan(&rows, &after); err != nil {
 		t.Fatalf("read schema_version: %v", err)
 	}
-	if rows != 1 {
-		t.Fatalf("schema_version rows = %d after a second migrate, want 1", rows)
+	if rows != int64(LatestVersion()) {
+		t.Fatalf("schema_version rows = %d after a second migrate, want %d", rows, LatestVersion())
 	}
 	if after != before {
 		t.Fatalf("a no-op migrate rewrote applied_at: %d -> %d", before, after)

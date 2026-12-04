@@ -61,14 +61,24 @@ func ruleFor(importPath string) (importRule, bool) {
 	case rel == "internal/obs":
 		return importRule{allowExternal: true}, true
 	case isUnder(rel, "internal/store"),
-		isUnder(rel, "internal/index"),
 		isUnder(rel, "internal/llm"),
 		isUnder(rel, "internal/embed"),
 		isUnder(rel, "internal/media"),
 		isUnder(rel, "internal/analysis"),
+		isUnder(rel, "internal/asr"),
 		isUnder(rel, "internal/raster"):
+		// Adapters may read the analysis output of another adapter
+		// (analysis uses media), but never application or transport.
 		return importRule{
-			allowInternal: []string{"internal/domain", "internal/ports"},
+			allowInternal: []string{"internal/domain", "internal/ports", "internal/media"},
+			allowExternal: true,
+		}, true
+	case isUnder(rel, "internal/index"):
+		// The exact vector adapter reads the authoritative embedding table,
+		// so it depends on the store; every other index backend keeps the
+		// same shape (ADR-003).
+		return importRule{
+			allowInternal: []string{"internal/domain", "internal/ports", "internal/store"},
 			allowExternal: true,
 		}, true
 	case isUnder(rel, "internal/knowledge"),

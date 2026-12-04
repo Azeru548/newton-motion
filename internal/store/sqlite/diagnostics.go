@@ -95,10 +95,35 @@ func (db *DB) Pragmas(ctx context.Context) (map[string]string, error) {
 }
 
 // LiveBlobRefs returns the blob references the database considers live
-// (decision A6). Liveness is derived from reference.sha256, never stored as a
+// (decision A6). Liveness is derived from reference.sha256 and from the
+// artifacts each stage recorded in stage_run.artifact_json, never stored as a
 // refcount: `store/blob` GC takes this set as its predicate, so a refcount
 // column cannot drift.
 func (db *DB) LiveBlobRefs(ctx context.Context) ([]domain.BlobRef, error) {
+	refs, err := db.liveSourceBlobs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	artifacts, err := db.artifactBlobRefs(ctx, db.reader)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[domain.BlobRef]bool, len(refs)+len(artifacts))
+	merged := append(refs, artifacts...)
+	out := merged[:0]
+	for _, ref := range merged {
+		if seen[ref] {
+			continue
+		}
+		seen[ref] = true
+		out = append(out, ref)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Hex() < out[j].Hex() })
+	return out, nil
+}
+
+// liveSourceBlobs returns the registered source files.
+func (db *DB) liveSourceBlobs(ctx context.Context) ([]domain.BlobRef, error) {
 	const q = `SELECT DISTINCT sha256, bytes FROM reference`
 	rows, err := db.reader.QueryContext(ctx, q)
 	if err != nil {
@@ -129,7 +154,6 @@ func (db *DB) LiveBlobRefs(ctx context.Context) ([]domain.BlobRef, error) {
 	if err := rows.Err(); err != nil {
 		return nil, wrapQueryError("list live blobs", err)
 	}
-	sort.Slice(refs, func(i, j int) bool { return refs[i].Hex() < refs[j].Hex() })
 	return refs, nil
 }
 

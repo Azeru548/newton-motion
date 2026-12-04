@@ -50,6 +50,7 @@ type Config struct {
 	Project  ProjectConfig     `toml:"project"`
 	Roles    map[string]string `toml:"roles"`
 	Analysis AnalysisConfig    `toml:"analysis"`
+	ASR      ASRConfig         `toml:"asr"`
 	Index    IndexConfig       `toml:"index"`
 	Render   RenderConfig      `toml:"render"`
 	Budget   BudgetConfig      `toml:"budget"`
@@ -78,6 +79,24 @@ type AnalysisConfig struct {
 	ProxyHeight    int           `toml:"proxy_height"`
 	ScdetThreshold int           `toml:"scdet_threshold"`
 }
+
+// ASRConfig configures the optional speech-to-text stage (§7.2 stage 10). It is
+// empty by default: Phase 1 must work with no network, and an unconfigured
+// endpoint degrades a reference rather than failing ingestion.
+//
+// The key itself is never in a config file. APIKeyEnv names the environment
+// variable that holds it (ADR-010), so a config file can be shared and a log can
+// never contain the secret.
+type ASRConfig struct {
+	BaseURL   string `toml:"base_url"`
+	Model     string `toml:"model"`
+	APIKeyEnv string `toml:"api_key_env"`
+	Language  string `toml:"language"`
+	TimeoutMS int    `toml:"timeout_ms"`
+}
+
+// Enabled reports whether a transcription endpoint is configured.
+func (a ASRConfig) Enabled() bool { return a.BaseURL != "" }
 
 // IndexConfig selects the vector backend.
 type IndexConfig struct {
@@ -120,6 +139,13 @@ func defaultLayer() map[string]any {
 			"level":           string(LevelStandard),
 			"proxy_height":    int64(720),
 			"scdet_threshold": int64(12),
+		},
+		"asr": map[string]any{
+			"base_url":    "",
+			"model":       "whisper-1",
+			"api_key_env": "OPENAI_API_KEY",
+			"language":    "",
+			"timeout_ms":  int64(120000),
 		},
 		"index": map[string]any{
 			"vector_backend": string(VectorExact),

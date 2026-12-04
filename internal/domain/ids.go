@@ -15,9 +15,16 @@ import (
 // useful as cursors.
 type ProjectID string
 
+// ReferenceID is a reference's stable identity: the prefix "ref_" followed by
+// a canonical ULID. Segments and artifacts hang off it, so it must be minted
+// once and never reused.
+type ReferenceID string
+
 const (
 	// ProjectIDPrefix prefixes every project id.
 	ProjectIDPrefix = "prj_"
+	// ReferenceIDPrefix prefixes every reference id.
+	ReferenceIDPrefix = "ref_"
 
 	ulidLength   = 26
 	ulidAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -44,7 +51,14 @@ var ulidValue = func() [256]int8 {
 // followed by 80 random bits, rendered as a canonical ULID (architecture
 // §16.1 notes the ULID dependency can be replaced by ~30 lines of crypto/rand;
 // the stdlib-only rule for `domain` requires it).
-func NewProjectID() ProjectID {
+func NewProjectID() ProjectID { return ProjectID(newULIDID(ProjectIDPrefix)) }
+
+// NewReferenceID returns a fresh reference id with the same shape as a project
+// id and its own prefix.
+func NewReferenceID() ReferenceID { return ReferenceID(newULIDID(ReferenceIDPrefix)) }
+
+// newULIDID mints prefix + a canonical ULID.
+func newULIDID(prefix string) string {
 	var b [16]byte
 	ms := uint64(time.Now().UnixMilli())
 	for i := 0; i < 6; i++ {
@@ -55,37 +69,60 @@ func NewProjectID() ProjectID {
 		// a process fault, not a recoverable input error.
 		panic("domain: random source failed: " + err.Error())
 	}
-	return ProjectID(ProjectIDPrefix + encodeULID(b))
+	return prefix + encodeULID(b)
 }
 
 // ParseProjectID validates s and returns it as a ProjectID. It accepts only
 // canonical ids: the "prj_" prefix, a 26-character uppercase Crockford ULID,
 // and no zero ULID. Formatting a parsed id reproduces s exactly.
 func ParseProjectID(s string) (ProjectID, error) {
-	if !strings.HasPrefix(s, ProjectIDPrefix) {
-		return "", E(CodeValidation, "invalid project id %q", s).
-			WithDetail("project ids start with %q", ProjectIDPrefix)
+	if err := parseULIDID(s, ProjectIDPrefix, "project"); err != nil {
+		return "", err
 	}
-	enc := s[len(ProjectIDPrefix):]
+	return ProjectID(s), nil
+}
+
+// ParseReferenceID validates s and returns it as a ReferenceID, with the same
+// strictness as ParseProjectID.
+func ParseReferenceID(s string) (ReferenceID, error) {
+	if err := parseULIDID(s, ReferenceIDPrefix, "reference"); err != nil {
+		return "", err
+	}
+	return ReferenceID(s), nil
+}
+
+// parseULIDID checks prefix, length, case and the encoded value.
+func parseULIDID(s, prefix, what string) error {
+	if !strings.HasPrefix(s, prefix) {
+		return E(CodeValidation, "invalid %s id %q", what, s).
+			WithDetail("%s ids start with %q", what, prefix)
+	}
+	enc := s[len(prefix):]
 	if len(enc) != ulidLength {
-		return "", E(CodeValidation, "invalid project id %q", s).
+		return E(CodeValidation, "invalid %s id %q", what, s).
 			WithDetail("expected %d characters after the prefix, got %d", ulidLength, len(enc))
 	}
 	if enc != strings.ToUpper(enc) {
-		return "", E(CodeValidation, "invalid project id %q", s).
+		return E(CodeValidation, "invalid %s id %q", what, s).
 			WithDetail("the ULID part must be uppercase")
 	}
 	b, err := decodeULID(enc)
 	if err != nil {
-		return "", E(CodeValidation, "invalid project id %q", s).
+		return E(CodeValidation, "invalid %s id %q", what, s).
 			WithDetail("%v", err)
 	}
 	if isZeroULID(b) {
-		return "", E(CodeValidation, "invalid project id %q", s).
-			WithDetail("the zero ULID is not a project id")
+		return E(CodeValidation, "invalid %s id %q", what, s).
+			WithDetail("the zero ULID is not a %s id", what)
 	}
-	return ProjectID(s), nil
+	return nil
 }
+
+// String returns the canonical textual form.
+func (r ReferenceID) String() string { return string(r) }
+
+// IsZero reports whether the id is unset.
+func (r ReferenceID) IsZero() bool { return r == "" }
 
 // String returns the canonical textual form.
 func (p ProjectID) String() string { return string(p) }
