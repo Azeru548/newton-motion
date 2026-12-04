@@ -8,8 +8,12 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"time"
 
+	"newton/internal/config"
 	"newton/internal/domain"
+	"newton/internal/embed"
+	"newton/internal/index/vec"
 	"newton/internal/store/blob"
 	"newton/internal/store/sqlite"
 )
@@ -146,12 +150,7 @@ func (s *Service) Doctor(ctx context.Context, opts DoctorOptions) (Report, error
 		Status: StatusSkip,
 		Detail: "no font assets are embedded until Phase 3",
 	})
-	report.add(Check{
-		Name:   CheckIndex,
-		Status: StatusSkip,
-		Detail: fmt.Sprintf("vector_backend = %q; the vector index is built in Phase 1",
-			s.cfg.Config.Index.VectorBackend),
-	})
+	report.add(s.checkIndex(ctx))
 	report.add(Check{
 		Name:   CheckKeys,
 		Status: StatusSkip,
@@ -353,11 +352,64 @@ func (s *Service) checkTools(ctx context.Context) Check {
 		return Check{Name: CheckTools, Status: StatusWarn, Detail: detail, Hint: hint}
 	}
 
-	// Presence only. Phase 0 does not execute FFmpeg (AC21); the version and
-	// encoder list are parsed by the media adapter that needs them.
+	// Report the build string so a version mismatch is diagnosable from the
+	// report instead of a failed ingest. The probe is bounded and optional:
+	// presence alone still passes.
+	build := ""
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, "ffmpeg", "-version").Output(); err == nil {
+		if line, _, ok := strings.Cut(string(out), "\n"); ok {
+			build = "; " + strings.TrimSpace(line)
+		} else {
+			build = "; " + strings.TrimSpace(string(out))
+		}
+	}
 	return Check{
 		Name: CheckTools, Status: StatusPass,
-		Detail: "found " + strings.Join(found, ", "),
+		Detail: "found " + strings.Join(found, ", ") + build,
+	}
+}
+
+// checkIndex reports the configured vector backend's real residency. A backend
+// that is configured but not implemented is a warning, not a failure: the rest
+// of the library still works, and the fix is configuration.
+func (s *Service) checkIndex(ctx context.Context) Check {
+	backend := s.cfg.Config.Index.VectorBackend
+	if backend != config.VectorExact {
+		return Check{
+			Name: CheckIndex, Status: StatusWarn,
+			Detail: fmt.Sprintf("vector_backend = %q is not implemented", backend),
+			Hint:   "set index.vector_backend = \"exact\"",
+		}
+	}
+	db, err := s.DB(ctx)
+	if err != nil {
+		return Check{
+			Name: CheckIndex, Status: StatusFail,
+			Detail: firstMessage(err), Hint: hintOf(err),
+		}
+	}
+	embedder := embed.NewHash(embed.DefaultDim)
+	index := vec.New(db)
+	if err := index.Ensure(ctx, embedder.Identity()); err != nil {
+		return Check{
+			Name: CheckIndex, Status: StatusFail,
+			Detail: firstMessage(err), Hint: hintOf(err),
+		}
+	}
+	stats, err := index.Stats(ctx)
+	if err != nil {
+		return Check{
+			Name: CheckIndex, Status: StatusFail,
+			Detail: firstMessage(err), Hint: hintOf(err),
+		}
+	}
+	identity := stats.Identity
+	return Check{
+		Name: CheckIndex, Status: StatusPass,
+		Detail: fmt.Sprintf("exact: %d vectors, dim %d, %d bytes; embedder %s/%s",
+			stats.Rows, stats.Dim, stats.Bytes, identity.Model, identity.Revision),
 	}
 }
 

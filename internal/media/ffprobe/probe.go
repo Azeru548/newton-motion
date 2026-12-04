@@ -279,7 +279,10 @@ func rotation(side []struct {
 	value := 0.0
 	found := false
 	for _, item := range side {
-		if strings.EqualFold(item.SideDataType, "displaymatrix") {
+		// FFmpeg spells this "Display Matrix" in most builds and
+		// "displaymatrix" in others; the space is not meaningful.
+		normalised := strings.ReplaceAll(strings.TrimSpace(item.SideDataType), " ", "")
+		if strings.EqualFold(normalised, "displaymatrix") {
 			value, found = item.Rotation, true
 			break
 		}

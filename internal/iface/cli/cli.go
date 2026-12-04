@@ -70,7 +70,7 @@ func (a *appCLI) newRoot() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "newton",
 		Short:         "Reference-driven motion design",
-		Long:          "Newton analyses reference videos and turns them into new motion design.\n\nPhase 0 ships the skeleton: projects, configuration, a real SQLite library\nand a health report. Analysis and rendering arrive in later phases.",
+		Long:          "Newton analyses reference videos and turns them into new motion design.\n\nPhase 1 ingests reference videos: it probes them, splits them into shots,\nmeasures motion, palette, framing, text and audio context deterministically,\nand indexes each scene for retrieval. Rendering arrives in later phases.",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args:          cobra.NoArgs,
@@ -99,6 +99,9 @@ func (a *appCLI) newRoot() *cobra.Command {
 	root.AddCommand(a.newInitCmd())
 	root.AddCommand(a.newDoctorCmd())
 	root.AddCommand(a.newConfigCmd())
+	root.AddCommand(a.newRefCmd())
+	root.AddCommand(a.newAnalyzeCmd())
+	root.AddCommand(a.newSearchCmd())
 	return root
 }
 

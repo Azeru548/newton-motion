@@ -17,6 +17,7 @@ import (
 
 	"newton/internal/config"
 	"newton/internal/domain"
+	"newton/internal/index/vec"
 	"newton/internal/ports"
 	"newton/internal/store/blob"
 	"newton/internal/store/sqlite"
@@ -25,22 +26,33 @@ import (
 // Deps are the service's collaborators. Config carries the resolved
 // configuration and its paths; Clock is required; Blobs defaults to the local
 // content-addressed store under Paths.Blobs.
+//
+// Prober and Media are optional adapter overrides. Production leaves them nil
+// and the service resolves FFprobe/FFmpeg on first use, so a command that never
+// probes works on a machine without FFmpeg. Tests inject fakes.
 type Deps struct {
 	Clock  ports.Clock
 	Config config.Resolved
 	Blobs  ports.BlobStore
+	Prober ports.Prober
+	Media  MediaOps
 }
 
 // Service is the application core for one invocation. It is safe for
 // concurrent use; the database handle is opened at most once.
 type Service struct {
-	clock ports.Clock
-	cfg   config.Resolved
-	paths config.Paths
-	blobs ports.BlobStore
+	clock  ports.Clock
+	cfg    config.Resolved
+	paths  config.Paths
+	blobs  ports.BlobStore
+	prober ports.Prober
+	media  MediaOps
 
 	mu sync.Mutex
 	db *sqlite.DB
+
+	indexMu sync.Mutex
+	idx     *vec.Exact
 }
 
 // New validates the dependencies and returns the service. It performs no I/O:
@@ -57,7 +69,10 @@ func New(deps Deps) (*Service, error) {
 	if blobsStore == nil {
 		blobsStore = blob.New(paths.Blobs)
 	}
-	return &Service{clock: deps.Clock, cfg: deps.Config, paths: paths, blobs: blobsStore}, nil
+	return &Service{
+		clock: deps.Clock, cfg: deps.Config, paths: paths, blobs: blobsStore,
+		prober: deps.Prober, media: deps.Media,
+	}, nil
 }
 
 // Config returns the resolved configuration the service was built with.

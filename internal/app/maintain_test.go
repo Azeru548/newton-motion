@@ -45,9 +45,10 @@ func TestDoctorOnEmptyLibrary(t *testing.T) {
 			t.Errorf("%s status = %q, want pass (%s)", name, check.Status, check.Detail)
 		}
 	}
-	// Phase 0 has no fonts, keys or vector index; those checks are skip, not
-	// fail, and must say why.
-	for _, name := range []string{app.CheckFonts, app.CheckIndex, app.CheckKeys} {
+	// Fonts and provider keys belong to later phases; those checks are skip,
+	// not fail, and must say why. The index is real in Phase 1, so an empty
+	// library reports a loaded, empty exact index.
+	for _, name := range []string{app.CheckFonts, app.CheckKeys} {
 		check, _ := report.Check(name)
 		if check.Status != app.StatusSkip {
 			t.Errorf("%s status = %q, want skip", name, check.Status)
@@ -55,6 +56,9 @@ func TestDoctorOnEmptyLibrary(t *testing.T) {
 		if check.Detail == "" {
 			t.Errorf("%s is a skip with no explanation", name)
 		}
+	}
+	if check, ok := report.Check(app.CheckIndex); !ok || check.Status != app.StatusPass {
+		t.Errorf("index status = %q, want pass (%s)", check.Status, check.Detail)
 	}
 	if report.SchemaVersion != sqlite.LatestVersion() {
 		t.Errorf("schema_version = %d, want %d", report.SchemaVersion, sqlite.LatestVersion())

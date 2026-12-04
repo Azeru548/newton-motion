@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -76,7 +77,7 @@ func TestVersionHuman(t *testing.T) {
 	if res.code != cli.ExitOK {
 		t.Fatalf("exit = %d, stderr=%s", res.code, res.stderr)
 	}
-	for _, want := range []string{"newton 0.0.0-test", "abc123", "go", "windows", "amd64"} {
+	for _, want := range []string{"newton 0.0.0-test", "abc123", "go", runtime.GOOS, runtime.GOARCH} {
 		if !strings.Contains(res.stdout, want) && !strings.Contains(res.stdout+res.stderr, want) {
 			t.Errorf("version output lacks %q: %q", want, res.stdout)
 		}

@@ -94,6 +94,10 @@ func ruleFor(importPath string) (importRule, bool) {
 				"internal/knowledge", "internal/compose", "internal/eval",
 				"internal/llm", "internal/analysis", "internal/media",
 				"internal/render", "internal/config", "internal/obs",
+				// Phase 1 orchestration composes the embedder, the vector
+				// index and the optional ASR client; they are adapters the
+				// application layer is allowed to drive.
+				"internal/embed", "internal/index", "internal/asr",
 			},
 			allowExternal: true,
 		}, true
