@@ -162,6 +162,24 @@ func (c Config) validate(label func(key string) string) error {
 		add("asr.timeout_ms", "must be %d-%d, got %d", minASRTimeoutMS, maxASRTimeoutMS, c.ASR.TimeoutMS)
 	}
 
+	// The LLM section is optional and only read by explicit --interpret. A
+	// half-configured endpoint is still a load error, so interpretation never
+	// silently falls back to fabricating knowledge.
+	if c.LLM.BaseURL != "" {
+		if problem := urlProblem(c.LLM.BaseURL); problem != "" {
+			add("llm.base_url", "%s", problem)
+		}
+		if strings.TrimSpace(c.LLM.Model) == "" {
+			add("llm.model", "must not be empty when llm.base_url is set")
+		}
+	}
+	if strings.TrimSpace(c.LLM.APIKeyEnv) != "" && !isEnvName(c.LLM.APIKeyEnv) {
+		add("llm.api_key_env", "must be an environment variable name, got %q", c.LLM.APIKeyEnv)
+	}
+	if c.LLM.TimeoutMS < minASRTimeoutMS || c.LLM.TimeoutMS > maxASRTimeoutMS {
+		add("llm.timeout_ms", "must be %d-%d, got %d", minASRTimeoutMS, maxASRTimeoutMS, c.LLM.TimeoutMS)
+	}
+
 	switch c.Index.VectorBackend {
 	case VectorExact, VectorVec0:
 	default:

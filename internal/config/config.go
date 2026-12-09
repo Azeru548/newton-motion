@@ -51,6 +51,7 @@ type Config struct {
 	Roles    map[string]string `toml:"roles"`
 	Analysis AnalysisConfig    `toml:"analysis"`
 	ASR      ASRConfig         `toml:"asr"`
+	LLM      LLMConfig         `toml:"llm"`
 	Index    IndexConfig       `toml:"index"`
 	Render   RenderConfig      `toml:"render"`
 	Budget   BudgetConfig      `toml:"budget"`
@@ -97,6 +98,19 @@ type ASRConfig struct {
 
 // Enabled reports whether a transcription endpoint is configured.
 func (a ASRConfig) Enabled() bool { return a.BaseURL != "" }
+
+// LLMConfig configures the optional interpretation endpoint. It is never used
+// implicitly: deterministic extraction runs alone, and `knowledge extract
+// --interpret` is the only command that reads this section.
+type LLMConfig struct {
+	BaseURL   string `toml:"base_url"`
+	Model     string `toml:"model"`
+	APIKeyEnv string `toml:"api_key_env"`
+	TimeoutMS int    `toml:"timeout_ms"`
+}
+
+// Enabled reports whether an interpretation endpoint is configured.
+func (l LLMConfig) Enabled() bool { return l.BaseURL != "" && l.Model != "" }
 
 // IndexConfig selects the vector backend.
 type IndexConfig struct {
@@ -145,6 +159,12 @@ func defaultLayer() map[string]any {
 			"model":       "whisper-1",
 			"api_key_env": "OPENAI_API_KEY",
 			"language":    "",
+			"timeout_ms":  int64(120000),
+		},
+		"llm": map[string]any{
+			"base_url":    "",
+			"model":       "",
+			"api_key_env": "OPENAI_API_KEY",
 			"timeout_ms":  int64(120000),
 		},
 		"index": map[string]any{
