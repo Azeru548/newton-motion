@@ -8,8 +8,8 @@ import (
 	"newton/internal/domain"
 )
 
-// TestExitCodeMapping pins the table in plan §9.3 and AC20: 0/1/2/3/5 are
-// reachable, 4 is defined and unused.
+// TestExitCodeMapping pins the architecture's exit table, including the
+// approval gate's dedicated code.
 func TestExitCodeMapping(t *testing.T) {
 	tests := []struct {
 		name string
@@ -20,6 +20,7 @@ func TestExitCodeMapping(t *testing.T) {
 		{name: "validation", err: domain.E(domain.CodeValidation, "bad"), want: ExitValidation},
 		{name: "config", err: domain.E(domain.CodeConfig, "bad"), want: ExitValidation},
 		{name: "conflict", err: domain.E(domain.CodeConflict, "taken"), want: ExitValidation},
+		{name: "approval required", err: domain.E(domain.CodeApprovalRequired, "gate"), want: ExitApproval},
 		{name: "not found", err: domain.E(domain.CodeNotFound, "gone"), want: ExitError},
 		{name: "internal", err: domain.E(domain.CodeInternal, "bug"), want: ExitError},
 		{name: "canceled", err: domain.E(domain.CodeCanceled, "stopped"), want: ExitError},

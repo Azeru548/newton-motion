@@ -31,22 +31,24 @@ import (
 // and the service resolves FFprobe/FFmpeg on first use, so a command that never
 // probes works on a machine without FFmpeg. Tests inject fakes.
 type Deps struct {
-	Clock  ports.Clock
-	Config config.Resolved
-	Blobs  ports.BlobStore
-	Prober ports.Prober
-	Media  MediaOps
+	Clock   ports.Clock
+	Config  config.Resolved
+	Blobs   ports.BlobStore
+	Prober  ports.Prober
+	Media   MediaOps
+	Planner ports.CreativePlanner
 }
 
 // Service is the application core for one invocation. It is safe for
 // concurrent use; the database handle is opened at most once.
 type Service struct {
-	clock  ports.Clock
-	cfg    config.Resolved
-	paths  config.Paths
-	blobs  ports.BlobStore
-	prober ports.Prober
-	media  MediaOps
+	clock   ports.Clock
+	cfg     config.Resolved
+	paths   config.Paths
+	blobs   ports.BlobStore
+	prober  ports.Prober
+	media   MediaOps
+	planner ports.CreativePlanner
 
 	mu sync.Mutex
 	db *sqlite.DB
@@ -71,7 +73,7 @@ func New(deps Deps) (*Service, error) {
 	}
 	return &Service{
 		clock: deps.Clock, cfg: deps.Config, paths: paths, blobs: blobsStore,
-		prober: deps.Prober, media: deps.Media,
+		prober: deps.Prober, media: deps.Media, planner: deps.Planner,
 	}, nil
 }
 

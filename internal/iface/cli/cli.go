@@ -105,6 +105,9 @@ func (a *appCLI) newRoot() *cobra.Command {
 	root.AddCommand(a.newKnowledgeCmd())
 	root.AddCommand(a.newPrimitiveCmd())
 	root.AddCommand(a.newRecipeCmd())
+	root.AddCommand(a.newBriefCmd())
+	root.AddCommand(a.newDirectCmd())
+	root.AddCommand(a.newStoryboardCmd())
 	return root
 }
 

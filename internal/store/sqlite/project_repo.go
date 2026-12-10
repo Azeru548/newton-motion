@@ -196,6 +196,53 @@ func (r *ProjectRepo) NameExists(ctx context.Context, name string) (bool, error)
 	return exists, nil
 }
 
+// SaveBrief replaces the project's current brief and moves the project into
+// directing. The brief document has already been validated by app/domain; the
+// repository only stores bytes.
+func (r *ProjectRepo) SaveBrief(ctx context.Context, id domain.ProjectID, raw string, now domain.Millis) error {
+	const q = `UPDATE project SET brief_json = ?, status = ?, updated_at = ? WHERE id = ?`
+	result, err := r.db.writeExec(ctx).ExecContext(ctx, q, raw, string(domain.StatusDirecting), int64(now), id.String())
+	if err != nil {
+		return domain.E(domain.CodeInternal, "save brief for project %s: %v", id, err).WithCause(err)
+	}
+	if n, err := result.RowsAffected(); err == nil && n == 0 {
+		return domain.E(domain.CodeNotFound, "project %s does not exist", id)
+	}
+	return nil
+}
+
+// SetStatus updates the project lifecycle state.
+func (r *ProjectRepo) SetStatus(ctx context.Context, id domain.ProjectID, status domain.ProjectStatus, now domain.Millis) error {
+	if !status.Valid() {
+		return domain.E(domain.CodeValidation, "project.status: unknown status %q", status)
+	}
+	result, err := r.db.writeExec(ctx).ExecContext(ctx,
+		`UPDATE project SET status = ?, updated_at = ? WHERE id = ?`, string(status), int64(now), id.String())
+	if err != nil {
+		return domain.E(domain.CodeInternal, "update project status: %v", err).WithCause(err)
+	}
+	if n, err := result.RowsAffected(); err == nil && n == 0 {
+		return domain.E(domain.CodeNotFound, "project %s does not exist", id)
+	}
+	return nil
+}
+
+// LoadBrief returns the stored brief JSON, if one has been set.
+func (r *ProjectRepo) LoadBrief(ctx context.Context, id domain.ProjectID) (string, bool, error) {
+	var raw sql.NullString
+	if err := r.db.readExec(ctx).QueryRowContext(ctx,
+		`SELECT brief_json FROM project WHERE id = ?`, id.String()).Scan(&raw); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", false, domain.E(domain.CodeNotFound, "project %s does not exist", id)
+		}
+		return "", false, wrapQueryError("load project brief", err)
+	}
+	if !raw.Valid || raw.String == "" {
+		return "", false, nil
+	}
+	return raw.String, true, nil
+}
+
 // Delete removes a project row. It exists for `init`'s compensating action: if
 // the project file cannot be written after the row is inserted, the row is
 // removed so a retry is not a conflict.

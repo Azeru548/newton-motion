@@ -62,6 +62,8 @@ func exitCode(err error) int {
 	switch typed.Code {
 	case domain.CodeValidation, domain.CodeConfig, domain.CodeConflict:
 		return ExitValidation
+	case domain.CodeApprovalRequired:
+		return ExitApproval
 	case domain.CodeToolMissing:
 		return ExitToolMissing
 	case domain.CodeNotFound, domain.CodeInternal, domain.CodeCanceled,

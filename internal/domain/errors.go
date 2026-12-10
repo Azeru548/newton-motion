@@ -18,6 +18,8 @@ const (
 	CodeConfig Code = "config"
 	// CodeConflict marks a concurrent or duplicate write (name taken, stale hash).
 	CodeConflict Code = "conflict"
+	// CodeApprovalRequired marks an operation blocked by an approval gate.
+	CodeApprovalRequired Code = "approval_required"
 	// CodeNotFound marks a missing project, reference or artifact.
 	CodeNotFound Code = "not_found"
 	// CodeToolMissing marks an absent external tool such as ffmpeg.
@@ -49,6 +51,7 @@ var (
 	ErrCapability  = &Error{Code: CodeCapability, Message: "capability"}
 	ErrConfig      = &Error{Code: CodeConfig, Message: "config"}
 	ErrConflict    = &Error{Code: CodeConflict, Message: "conflict"}
+	ErrApproval    = &Error{Code: CodeApprovalRequired, Message: "approval required"}
 	ErrNotFound    = &Error{Code: CodeNotFound, Message: "not found"}
 	ErrToolMissing = &Error{Code: CodeToolMissing, Message: "tool missing"}
 	ErrRateLimited = &Error{Code: CodeRateLimited, Message: "rate limited"}
