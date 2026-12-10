@@ -119,9 +119,14 @@ type IndexConfig struct {
 
 // RenderConfig controls rasterisation and encoding.
 type RenderConfig struct {
-	Raster     Raster `toml:"raster"`
-	CRF        int    `toml:"crf"`
-	KeepFrames bool   `toml:"keep_frames"`
+	Raster      Raster `toml:"raster"`
+	Codec       string `toml:"codec"`
+	Format      string `toml:"format"`
+	CRF         int    `toml:"crf"`
+	Preset      string `toml:"preset"`
+	BitrateKbps int    `toml:"bitrate_kbps"`
+	KeepFrames  bool   `toml:"keep_frames"`
+	ChromePath  string `toml:"chrome_path"`
 }
 
 // BudgetConfig bounds what a single render may spend.
@@ -171,9 +176,14 @@ func defaultLayer() map[string]any {
 			"vector_backend": string(VectorExact),
 		},
 		"render": map[string]any{
-			"raster":      string(RasterCanvas),
-			"crf":         int64(18),
-			"keep_frames": false,
+			"raster":       string(RasterCanvas),
+			"codec":        "h264",
+			"format":       "mp4",
+			"crf":          int64(18),
+			"preset":       "medium",
+			"bitrate_kbps": int64(0),
+			"keep_frames":  false,
+			"chrome_path":  "",
 		},
 		"budget": map[string]any{
 			"per_render_usd": 2.0,

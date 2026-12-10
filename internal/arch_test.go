@@ -85,6 +85,10 @@ func ruleFor(importPath string) (importRule, bool) {
 		isUnder(rel, "internal/compose"),
 		isUnder(rel, "internal/eval"):
 		return importRule{allowInternal: []string{"internal/domain", "internal/ports"}}, true
+	case isUnder(rel, "internal/render"):
+		// The executor schedules compiled plans and adapters; it decides no
+		// composition and paints nothing itself.
+		return importRule{allowInternal: []string{"internal/domain", "internal/ports", "internal/compose"}}, true
 	case isUnder(rel, "internal/app"),
 		isUnder(rel, "internal/pipeline"),
 		isUnder(rel, "internal/jobs"):
@@ -93,7 +97,7 @@ func ruleFor(importPath string) (importRule, bool) {
 				"internal/domain", "internal/ports", "internal/store",
 				"internal/knowledge", "internal/compose", "internal/eval",
 				"internal/llm", "internal/analysis", "internal/media",
-				"internal/render", "internal/config", "internal/obs",
+				"internal/render", "internal/raster", "internal/config", "internal/obs",
 				// Phase 1 orchestration composes the embedder, the vector
 				// index and the optional ASR client; they are adapters the
 				// application layer is allowed to drive.

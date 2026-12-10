@@ -512,15 +512,34 @@ type TextContent struct {
 	Align   string  `json:"align"`
 }
 
+// ShapeContent is optional styling for a shape layer. Its absence means a
+// plain rectangle in the theme's accent colour, which keeps older storyboards
+// valid.
+type ShapeContent struct {
+	Kind   string  `json:"kind"`             // rect|ellipse|line
+	Fill   string  `json:"fill,omitempty"`   // palette role or #RRGGBB
+	Radius float64 `json:"radius,omitempty"` // corner radius in pixels
+}
+
+// Valid reports whether the shape kind is known.
+func (s ShapeContent) Valid() bool {
+	switch s.Kind {
+	case "", "rect", "ellipse", "line":
+		return true
+	}
+	return false
+}
+
 // Layer is one drawable element.
 type Layer struct {
-	ID      string       `json:"id"`
-	Kind    LayerKind    `json:"kind"`
-	AssetID string       `json:"asset_id,omitempty"`
-	Box     Box          `json:"box"`
-	Z       int          `json:"z"`
-	Opacity float64      `json:"opacity"`
-	Text    *TextContent `json:"text,omitempty"`
+	ID      string        `json:"id"`
+	Kind    LayerKind     `json:"kind"`
+	AssetID string        `json:"asset_id,omitempty"`
+	Box     Box           `json:"box"`
+	Z       int           `json:"z"`
+	Opacity float64       `json:"opacity"`
+	Text    *TextContent  `json:"text,omitempty"`
+	Shape   *ShapeContent `json:"shape,omitempty"`
 }
 
 // MotionSpec is a primitive invocation inside a scene. Params are checked
@@ -700,6 +719,15 @@ func (g SceneGraph) Validate(rate Rate, targetDuration Millis) error {
 			case LayerImage:
 				if _, ok := assets[layer.AssetID]; !ok {
 					problems = append(problems, E(CodeValidation, "%s.asset_id: image layer references undeclared asset %q", lpath, layer.AssetID))
+				}
+			case LayerShape:
+				if layer.Shape != nil {
+					if !layer.Shape.Valid() {
+						problems = append(problems, E(CodeValidation, "%s.shape.kind: unknown shape %q", lpath, layer.Shape.Kind))
+					}
+					if layer.Shape.Radius < 0 || layer.Shape.Radius > 4096 {
+						problems = append(problems, E(CodeValidation, "%s.shape.radius: must be within [0,4096]", lpath))
+					}
 				}
 			}
 		}

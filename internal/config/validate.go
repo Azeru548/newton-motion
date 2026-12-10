@@ -194,6 +194,32 @@ func (c Config) validate(label func(key string) string) error {
 	if c.Render.CRF < minCRF || c.Render.CRF > maxCRF {
 		add("render.crf", "must be %d-%d, got %d", minCRF, maxCRF, c.Render.CRF)
 	}
+	switch c.Render.Codec {
+	case "h264", "hevc", "vp9":
+	default:
+		add("render.codec", "must be h264, hevc or vp9, got %q", c.Render.Codec)
+	}
+	switch c.Render.Format {
+	case "mp4", "mov", "webm":
+	default:
+		add("render.format", "must be mp4, mov or webm, got %q", c.Render.Format)
+	}
+	switch {
+	case c.Render.Codec == "vp9" && c.Render.Format != "webm":
+		add("render.format", "vp9 requires webm")
+	case c.Render.Codec != "vp9" && c.Render.Format == "webm":
+		add("render.format", "%s requires mp4 or mov", c.Render.Codec)
+	}
+	if c.Render.BitrateKbps < 0 || c.Render.BitrateKbps > 200000 {
+		add("render.bitrate_kbps", "must be 0-200000, got %d", c.Render.BitrateKbps)
+	}
+	if c.Render.Preset != "" {
+		switch c.Render.Preset {
+		case "ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow":
+		default:
+			add("render.preset", "unknown preset %q", c.Render.Preset)
+		}
+	}
 
 	switch {
 	case math.IsNaN(c.Budget.PerRenderUSD):
