@@ -37,6 +37,29 @@ func (r *Runner) ExtractJPEG(ctx context.Context, video string, at domain.Millis
 	return requireOutput(out)
 }
 
+// ExtractPNG writes one lossless still at source time `at` to out. QA uses it
+// because blank and collision checks must not treat compression artifacts as
+// content.
+func (r *Runner) ExtractPNG(ctx context.Context, video string, at domain.Millis, width int, out string) error {
+	if at < 0 {
+		return domain.E(domain.CodeValidation, "frame time must be non-negative, got %s", at)
+	}
+	if width < 0 {
+		return domain.E(domain.CodeValidation, "frame width must be non-negative, got %d", width)
+	}
+	seconds := strconv.FormatFloat(float64(at)/1000, 'f', 3, 64)
+	args := []string{"-hide_banner", "-nostdin", "-y", "-i", video,
+		"-ss", seconds, "-frames:v", "1"}
+	if width > 0 {
+		args = append(args, "-vf", "scale="+strconv.Itoa(width)+":-2:flags=bicubic")
+	}
+	args = append(args, "-pix_fmt", "rgba", out)
+	if _, err := r.run(ctx, "", args...); err != nil {
+		return err
+	}
+	return requireOutput(out)
+}
+
 // GrayOptions describes the low-resolution grey stream motion estimation reads.
 type GrayOptions struct {
 	Width  int

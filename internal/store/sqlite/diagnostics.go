@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"encoding/json"
 	"sort"
 	"strings"
 
@@ -108,8 +109,13 @@ func (db *DB) LiveBlobRefs(ctx context.Context) ([]domain.BlobRef, error) {
 	if err != nil {
 		return nil, err
 	}
-	seen := make(map[domain.BlobRef]bool, len(refs)+len(artifacts))
+	qaSheets, err := db.qaBlobRefs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[domain.BlobRef]bool, len(refs)+len(artifacts)+len(qaSheets))
 	merged := append(refs, artifacts...)
+	merged = append(merged, qaSheets...)
 	out := merged[:0]
 	for _, ref := range merged {
 		if seen[ref] {
@@ -120,6 +126,45 @@ func (db *DB) LiveBlobRefs(ctx context.Context) ([]domain.BlobRef, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Hex() < out[j].Hex() })
 	return out, nil
+}
+
+// qaBlobRefs returns contact sheets stored by QA reports. They live inside
+// report_json rather than a column, so garbage collection parses just that
+// field; an unreadable report must not let its artifact be deleted.
+func (db *DB) qaBlobRefs(ctx context.Context) ([]domain.BlobRef, error) {
+	rows, err := db.reader.QueryContext(ctx, `SELECT report_json FROM qa_report`)
+	if err != nil {
+		if isMissingTable(err) {
+			return nil, nil
+		}
+		return nil, wrapQueryError("list qa blob refs", err)
+	}
+	defer rows.Close()
+	var refs []domain.BlobRef
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, wrapQueryError("scan qa blob refs", err)
+		}
+		var report struct {
+			ContactSheet *domain.QAContactSheet `json:"contact_sheet"`
+		}
+		if err := json.Unmarshal([]byte(raw), &report); err != nil {
+			return nil, domain.E(domain.CodeInternal, "decode qa report for GC: %v", err).WithCause(err)
+		}
+		if report.ContactSheet == nil {
+			continue
+		}
+		ref, err := domain.ParseBlobRef(report.ContactSheet.SHA256, report.ContactSheet.Bytes)
+		if err != nil {
+			return nil, err
+		}
+		refs = append(refs, ref)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, wrapQueryError("list qa blob refs", err)
+	}
+	return refs, nil
 }
 
 // liveSourceBlobs returns the registered source files.

@@ -54,6 +54,7 @@ type Config struct {
 	LLM      LLMConfig         `toml:"llm"`
 	Index    IndexConfig       `toml:"index"`
 	Render   RenderConfig      `toml:"render"`
+	QA       QAConfig          `toml:"qa"`
 	Budget   BudgetConfig      `toml:"budget"`
 }
 
@@ -129,6 +130,73 @@ type RenderConfig struct {
 	ChromePath  string `toml:"chrome_path"`
 }
 
+// QAConfig selects a deterministic quality profile. Threshold pointers are
+// optional overrides; nil keeps the profile default, so upgrading a profile
+// cannot silently reuse a number copied from another profile.
+type QAConfig struct {
+	Profile              domain.QAProfile  `toml:"profile"`
+	FailOn               domain.QASeverity `toml:"fail_on"`
+	BlankVarianceMax     *float64          `toml:"blank_variance_max"`
+	ClippingRatioMax     *float64          `toml:"clipping_ratio_max"`
+	TextOverflowRatioMax *float64          `toml:"text_overflow_ratio_max"`
+	TextCollisionRatio   *float64          `toml:"text_collision_ratio"`
+	AbruptTransitionMS   *int64            `toml:"abrupt_transition_ms"`
+	FrozenDifferenceMax  *float64          `toml:"frozen_difference_max"`
+	FrozenMinIntervalMS  *int64            `toml:"frozen_min_interval_ms"`
+	MaxAudioDriftMS      *int64            `toml:"max_audio_drift_ms"`
+	MaxDurationDriftMS   *int64            `toml:"max_duration_drift_ms"`
+	MaxRateDrift         *float64          `toml:"max_rate_drift"`
+}
+
+// Thresholds resolves the selected profile plus explicit overrides.
+func (q QAConfig) Thresholds() (domain.QAThresholds, error) {
+	profile := q.Profile
+	if profile == "" {
+		profile = domain.QAStandard
+	}
+	if !profile.Valid() {
+		return domain.QAThresholds{}, domain.E(domain.CodeConfig, "qa.profile: unknown profile %q", profile)
+	}
+	out := domain.DefaultQAThresholds(profile)
+	if q.FailOn != "" {
+		out.FailOn = q.FailOn
+	}
+	if q.BlankVarianceMax != nil {
+		out.BlankVarianceMax = *q.BlankVarianceMax
+	}
+	if q.ClippingRatioMax != nil {
+		out.ClippingRatioMax = *q.ClippingRatioMax
+	}
+	if q.TextOverflowRatioMax != nil {
+		out.TextOverflowRatioMax = *q.TextOverflowRatioMax
+	}
+	if q.TextCollisionRatio != nil {
+		out.TextCollisionRatio = *q.TextCollisionRatio
+	}
+	if q.AbruptTransitionMS != nil {
+		out.AbruptTransitionMS = *q.AbruptTransitionMS
+	}
+	if q.FrozenDifferenceMax != nil {
+		out.FrozenDifferenceMax = *q.FrozenDifferenceMax
+	}
+	if q.FrozenMinIntervalMS != nil {
+		out.FrozenMinIntervalMS = *q.FrozenMinIntervalMS
+	}
+	if q.MaxAudioDriftMS != nil {
+		out.MaxAudioDriftMS = *q.MaxAudioDriftMS
+	}
+	if q.MaxDurationDriftMS != nil {
+		out.MaxDurationDriftMS = *q.MaxDurationDriftMS
+	}
+	if q.MaxRateDrift != nil {
+		out.MaxRateDrift = *q.MaxRateDrift
+	}
+	if err := out.Validate(); err != nil {
+		return domain.QAThresholds{}, domain.E(domain.CodeConfig, "qa thresholds: %v", err).WithCause(err)
+	}
+	return out, nil
+}
+
 // BudgetConfig bounds what a single render may spend.
 type BudgetConfig struct {
 	PerRenderUSD float64 `toml:"per_render_usd"`
@@ -184,6 +252,9 @@ func defaultLayer() map[string]any {
 			"bitrate_kbps": int64(0),
 			"keep_frames":  false,
 			"chrome_path":  "",
+		},
+		"qa": map[string]any{
+			"profile": string(domain.QAStandard),
 		},
 		"budget": map[string]any{
 			"per_render_usd": 2.0,

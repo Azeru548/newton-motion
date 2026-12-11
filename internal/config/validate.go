@@ -221,6 +221,16 @@ func (c Config) validate(label func(key string) string) error {
 		}
 	}
 
+	if c.QA.Profile != "" && !c.QA.Profile.Valid() {
+		add("qa.profile", "must be standard, strict, relaxed or custom, got %q", c.QA.Profile)
+	}
+	if c.QA.FailOn != "" && !c.QA.FailOn.Valid() {
+		add("qa.fail_on", "must be info, warning, error or critical, got %q", c.QA.FailOn)
+	}
+	if _, err := c.QA.Thresholds(); err != nil {
+		add("qa", "%s", problemText(err))
+	}
+
 	switch {
 	case math.IsNaN(c.Budget.PerRenderUSD):
 		add("budget.per_render_usd", "must be a number")

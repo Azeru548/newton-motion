@@ -30,7 +30,7 @@ func TestParseMediaInfo(t *testing.T) {
 				Duration: 12500, Rate: domain.Rate{Num: 30000, Den: 1001},
 				Width: 1920, Height: 1080, VideoCodec: "h264",
 				AudioCodec: "aac", AudioChannels: 2, SampleRate: 48000,
-				Format: "mov,mp4", BitRate: 900000,
+				Format: "mov,mp4", BitRate: 900000, VideoDuration: 12500,
 			},
 		},
 		{

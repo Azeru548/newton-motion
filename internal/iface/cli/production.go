@@ -119,6 +119,7 @@ func (a *appCLI) newProductionCmd() *cobra.Command {
 	}
 	cmd.AddCommand(a.newProductionListCmd())
 	cmd.AddCommand(a.newProductionShowCmd())
+	cmd.AddCommand(a.newProductionValidateCmd())
 	return cmd
 }
 

@@ -100,6 +100,11 @@ type MediaInfo struct {
 	SampleRate        int
 	Format            string
 	BitRate           int64
+	// VideoDuration and AudioDuration are per-stream durations. They are zero
+	// when the container does not report one, and let QA check A/V drift
+	// without a second probe format.
+	VideoDuration Millis
+	AudioDuration Millis
 }
 
 // HasAudio reports whether the source has an audio stream.
@@ -128,6 +133,9 @@ func (m MediaInfo) Validate() error {
 	var problems []error
 	if m.Duration < 0 {
 		problems = append(problems, E(CodeValidation, "media.duration: must be non-negative, got %s", m.Duration))
+	}
+	if m.VideoDuration < 0 || m.AudioDuration < 0 {
+		problems = append(problems, E(CodeValidation, "media.stream_duration: must be non-negative"))
 	}
 	if m.Width < 0 || m.Height < 0 {
 		problems = append(problems, E(CodeValidation, "media.size: must be non-negative, got %dx%d", m.Width, m.Height))

@@ -200,12 +200,18 @@ func Parse(raw []byte) (domain.MediaInfo, error) {
 	if bitRate, err := strconv.ParseInt(strings.TrimSpace(out.Format.BitRate), 10, 64); err == nil {
 		info.BitRate = bitRate
 	}
+	if duration, err := secondsMS(v.Duration, "video duration"); err == nil {
+		info.VideoDuration = duration
+	}
 	if audio >= 0 {
 		a := out.Streams[audio]
 		info.AudioCodec = a.CodecName
 		info.AudioChannels = a.Channels
 		if rate, err := strconv.Atoi(strings.TrimSpace(a.SampleRate)); err == nil {
 			info.SampleRate = rate
+		}
+		if duration, err := secondsMS(a.Duration, "audio duration"); err == nil {
+			info.AudioDuration = duration
 		}
 	}
 	if err := info.Validate(); err != nil {

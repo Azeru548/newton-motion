@@ -26,6 +26,7 @@ type MediaOps interface {
 	Proxy(ctx context.Context, src, out string, opt ffmpeg.ProxyOptions) error
 	DetectCuts(ctx context.Context, video string, threshold int) ([]domain.Cut, error)
 	ExtractJPEG(ctx context.Context, video string, at domain.Millis, width int, out string) error
+	ExtractPNG(ctx context.Context, video string, at domain.Millis, width int, out string) error
 	StreamGray(ctx context.Context, video string, opt ffmpeg.GrayOptions, fn func(frame []byte) error) error
 	ExtractWAV(ctx context.Context, video, out string) error
 	Loudness(ctx context.Context, video string) (meanDB, peakDB float64, err error)
