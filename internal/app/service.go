@@ -37,6 +37,31 @@ type Deps struct {
 	Prober  ports.Prober
 	Media   MediaOps
 	Planner ports.CreativePlanner
+	// Agents and LLM are optional orchestration overrides. Production leaves
+	// them nil and resolves the configured registries on first use; tests
+	// inject deterministic fakes.
+	Agents AgentRunner
+	LLM    LLMBinder
+}
+
+// AgentRunner is the terminal-agent surface orchestration depends on. The
+// configured agents.Registry satisfies it; tests substitute a fake.
+type AgentRunner interface {
+	List(ctx context.Context) []ports.AgentInfo
+	Run(ctx context.Context, name string, task ports.AgentTask) (ports.AgentResult, error)
+}
+
+// LLMBinding is one role resolved to a provider adapter and model.
+type LLMBinding struct {
+	Role     string
+	Provider string
+	Model    string
+	LLM      ports.LLM
+}
+
+// LLMBinder resolves configured role names for provider tasks.
+type LLMBinder interface {
+	Resolve(role string) (LLMBinding, error)
 }
 
 // Service is the application core for one invocation. It is safe for
@@ -49,6 +74,8 @@ type Service struct {
 	prober  ports.Prober
 	media   MediaOps
 	planner ports.CreativePlanner
+	agents  AgentRunner
+	llm     LLMBinder
 
 	mu sync.Mutex
 	db *sqlite.DB
@@ -74,6 +101,7 @@ func New(deps Deps) (*Service, error) {
 	return &Service{
 		clock: deps.Clock, cfg: deps.Config, paths: paths, blobs: blobsStore,
 		prober: deps.Prober, media: deps.Media, planner: deps.Planner,
+		agents: deps.Agents, llm: deps.LLM,
 	}, nil
 }
 

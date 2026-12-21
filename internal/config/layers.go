@@ -507,7 +507,7 @@ func dynamicKind(path string) (kind, bool) {
 		switch parts[2] {
 		case "kind", "executable", "working_dir", "permissions", "model", "prompt_via":
 			return kindString, true
-		case "args":
+		case "args", "capabilities", "task_types":
 			return kindStringList, true
 		case "timeout_ms":
 			return kindInt, true

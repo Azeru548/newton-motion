@@ -350,6 +350,19 @@ func (c Config) validateAgents(add func(key, format string, args ...any)) {
 		default:
 			add(key+".prompt_via", "must be stdin or arg, got %q", a.PromptVia)
 		}
+		for _, capability := range a.Capabilities {
+			if !validCapabilityTag(capability) {
+				add(key+".capabilities", "capability %q must be lowercase letters, digits, - or _", capability)
+			}
+		}
+		for _, taskType := range a.TaskTypes {
+			switch taskType {
+			case "creative.direction", "creative.interpret", "asset.create", "asset.modify",
+				"script.generate", "component.build", "creative.production":
+			default:
+				add(key+".task_types", "unknown task type %q", taskType)
+			}
+		}
 		for _, env := range sortedStringKeys(a.Env) {
 			if !isEnvName(env) {
 				add(key+".env."+env, "must be a valid environment variable name")
@@ -362,6 +375,20 @@ func (c Config) validateAgents(add func(key, format string, args ...any)) {
 			}
 		}
 	}
+}
+
+func validCapabilityTag(tag string) bool {
+	if strings.TrimSpace(tag) == "" || tag != strings.ToLower(tag) || len(tag) > 48 {
+		return false
+	}
+	for _, r := range tag {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-', r == '_':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 var reservedAgentEnv = map[string]bool{

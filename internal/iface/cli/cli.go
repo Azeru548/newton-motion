@@ -43,9 +43,10 @@ type appCLI struct {
 	json       bool
 	quiet      bool
 
-	log     *slog.Logger
-	command string
-	started time.Time
+	log                  *slog.Logger
+	command              string
+	started              time.Time
+	orchestrationProject string
 }
 
 // Execute runs one command line and returns the process exit code. main.go
@@ -114,6 +115,7 @@ func (a *appCLI) newRoot() *cobra.Command {
 	root.AddCommand(a.newProductionCmd())
 	root.AddCommand(a.newOutputCmd())
 	root.AddCommand(a.newAgentCmd())
+	root.AddCommand(a.newOrchestrateCmd())
 	return root
 }
 

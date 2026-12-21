@@ -101,6 +101,31 @@ timeout_ms = 5000
 	}
 }
 
+func TestAgentCapabilitiesAndTaskTypesConfig(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, filepath.Join(home, "config.toml"), `
+[agents.fake]
+executable = "/bin/echo"
+capabilities = ["blender", "video"]
+task_types = ["asset.create", "creative.production"]
+`)
+	got, err := loadWith(t, Options{Home: home})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	agent := got.Config.Agents["fake"]
+	if len(agent.Capabilities) != 2 || agent.Capabilities[0] != "blender" || len(agent.TaskTypes) != 2 {
+		t.Fatalf("agent = %+v", agent)
+	}
+	for _, bad := range []string{"capabilities = [\"Blender\"]", "task_types = [\"unknown.type\"]"} {
+		badHome := t.TempDir()
+		writeFile(t, filepath.Join(badHome, "config.toml"), "[agents.fake]\nexecutable = \"/bin/echo\"\n"+bad+"\n")
+		if _, err := loadWith(t, Options{Home: badHome}); err == nil {
+			t.Fatalf("Load accepted %q", bad)
+		}
+	}
+}
+
 func TestAgentReservedEnvironmentRejected(t *testing.T) {
 	home := t.TempDir()
 	writeFile(t, filepath.Join(home, "config.toml"), `

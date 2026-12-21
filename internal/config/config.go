@@ -153,6 +153,13 @@ type AgentConfig struct {
 	Model          string            `toml:"model"`
 	PromptVia      string            `toml:"prompt_via"`
 	AutoApprove    bool              `toml:"auto_approve"`
+	// Capabilities are extra capability tags advertised to the orchestrator
+	// (for example "blender" or "video"). Structural capabilities such as
+	// file-edits and shell still come from the adapter itself.
+	Capabilities []string `toml:"capabilities"`
+	// TaskTypes limits which orchestration task types this agent may receive.
+	// Empty means every task type whose required capabilities match.
+	TaskTypes []string `toml:"task_types"`
 }
 
 // IndexConfig selects the vector backend.
