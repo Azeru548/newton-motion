@@ -4,13 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"os"
 	"sort"
 	"strings"
 
 	"newton/internal/domain"
 	"newton/internal/knowledge"
-	"newton/internal/llm/openaicompat"
+	"newton/internal/llm"
 	"newton/internal/ports"
 	"newton/internal/store/sqlite"
 )
@@ -321,19 +320,21 @@ func (s *Service) readBlob(ctx context.Context, ref domain.BlobRef) ([]byte, err
 }
 
 func (s *Service) newInterpreter() (ports.MotionInterpreter, error) {
-	cfg := s.cfg.Config.LLM
-	if !cfg.Enabled() {
-		return nil, domain.E(domain.CodeConfig, "no interpretation endpoint is configured").
-			WithHint("set [llm] base_url and model, or extract without --interpret")
+	registry, err := llm.New(s.cfg.Config, s.cfg.Sources)
+	if err != nil {
+		return nil, err
 	}
-	key := ""
-	if cfg.APIKeyEnv != "" {
-		key = os.Getenv(cfg.APIKeyEnv)
+	binding, err := registry.Resolve("extract")
+	if err != nil {
+		return nil, err
 	}
-	return openaicompat.New(openaicompat.Options{
-		BaseURL: cfg.BaseURL, Model: cfg.Model, APIKey: key,
-		Timeout: timeMillis(cfg.TimeoutMS),
-	})
+	interpreter, ok := binding.LLM.(ports.MotionInterpreter)
+	if !ok {
+		return nil, domain.E(domain.CodeCapability,
+			"provider %s cannot interpret motion claims", binding.Provider).
+			WithHint("bind the extract role to an adapter that implements motion interpretation")
+	}
+	return interpreter, nil
 }
 
 func (s *Service) indexRecipes(ctx context.Context, ids, texts []string) error {

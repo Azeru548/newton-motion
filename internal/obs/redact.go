@@ -60,6 +60,11 @@ func Secrets() int {
 	return len(registry.secrets)
 }
 
+// RedactString masks every registered secret in s. It is exported for callers
+// that persist or display externally-produced text outside the slog handler
+// (terminal-agent output, audit records).
+func RedactString(s string) string { return redact(s) }
+
 func redact(s string) string {
 	if s == "" {
 		return s

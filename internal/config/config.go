@@ -52,10 +52,19 @@ type Config struct {
 	Analysis AnalysisConfig    `toml:"analysis"`
 	ASR      ASRConfig         `toml:"asr"`
 	LLM      LLMConfig         `toml:"llm"`
-	Index    IndexConfig       `toml:"index"`
-	Render   RenderConfig      `toml:"render"`
-	QA       QAConfig          `toml:"qa"`
-	Budget   BudgetConfig      `toml:"budget"`
+	// Providers are independently configured model-provider instances. A
+	// role in [roles] names one as "provider/model". Only the
+	// openai-compatible kind is implemented in Phase 6A; the table is
+	// deliberately open so native adapters can be added without changing
+	// role bindings.
+	Providers map[string]ProviderConfig `toml:"providers"`
+	// Agents are independently configured terminal-agent executables. They
+	// are not model providers: Newton invokes them as child processes.
+	Agents map[string]AgentConfig `toml:"agents"`
+	Index  IndexConfig            `toml:"index"`
+	Render RenderConfig           `toml:"render"`
+	QA     QAConfig               `toml:"qa"`
+	Budget BudgetConfig           `toml:"budget"`
 }
 
 // ProjectConfig identifies the project a command operates on. ID is written by
@@ -100,9 +109,11 @@ type ASRConfig struct {
 // Enabled reports whether a transcription endpoint is configured.
 func (a ASRConfig) Enabled() bool { return a.BaseURL != "" }
 
-// LLMConfig configures the optional interpretation endpoint. It is never used
-// implicitly: deterministic extraction runs alone, and `knowledge extract
-// --interpret` is the only command that reads this section.
+// LLMConfig is the Phase 0–5 single-endpoint configuration. It remains a
+// complete, backward-compatible provider definition: when it is enabled it
+// becomes the implicit "openai" provider and the default binding for the plan
+// and extract roles. New configurations should use [providers.<id>] and
+// [roles] instead.
 type LLMConfig struct {
 	BaseURL   string `toml:"base_url"`
 	Model     string `toml:"model"`
@@ -112,6 +123,37 @@ type LLMConfig struct {
 
 // Enabled reports whether an interpretation endpoint is configured.
 func (l LLMConfig) Enabled() bool { return l.BaseURL != "" && l.Model != "" }
+
+// ProviderConfig is one model-provider instance. BaseURL includes the API
+// version; the adapter appends its endpoint path. APIKeyEnv names the
+// environment variable holding the key; a provider may omit it for an
+// unauthenticated local endpoint.
+type ProviderConfig struct {
+	Kind      string            `toml:"kind"`
+	BaseURL   string            `toml:"base_url"`
+	Model     string            `toml:"model"`
+	APIKeyEnv string            `toml:"api_key_env"`
+	TimeoutMS int               `toml:"timeout_ms"`
+	Headers   map[string]string `toml:"headers"`
+}
+
+// AgentConfig is one terminal-agent executable. Workspace is selected per
+// task; WorkingDir is only a configured default. Permissions are the
+// adapter's declared request ("read-only" or "workspace-write"), not an OS
+// sandbox guarantee.
+type AgentConfig struct {
+	Kind           string            `toml:"kind"`
+	Executable     string            `toml:"executable"`
+	Args           []string          `toml:"args"`
+	WorkingDir     string            `toml:"working_dir"`
+	Env            map[string]string `toml:"env"`
+	TimeoutMS      int               `toml:"timeout_ms"`
+	MaxOutputBytes int64             `toml:"max_output_bytes"`
+	Permissions    string            `toml:"permissions"`
+	Model          string            `toml:"model"`
+	PromptVia      string            `toml:"prompt_via"`
+	AutoApprove    bool              `toml:"auto_approve"`
+}
 
 // IndexConfig selects the vector backend.
 type IndexConfig struct {
@@ -240,6 +282,8 @@ func defaultLayer() map[string]any {
 			"api_key_env": "OPENAI_API_KEY",
 			"timeout_ms":  int64(120000),
 		},
+		"providers": map[string]any{},
+		"agents":    map[string]any{},
 		"index": map[string]any{
 			"vector_backend": string(VectorExact),
 		},

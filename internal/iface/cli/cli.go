@@ -113,6 +113,7 @@ func (a *appCLI) newRoot() *cobra.Command {
 	root.AddCommand(a.newRefineCmd())
 	root.AddCommand(a.newProductionCmd())
 	root.AddCommand(a.newOutputCmd())
+	root.AddCommand(a.newAgentCmd())
 	return root
 }
 

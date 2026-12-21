@@ -20,11 +20,16 @@ type ProjectID string
 // once and never reused.
 type ReferenceID string
 
+// AgentRunID identifies one terminal-agent execution record.
+type AgentRunID string
+
 const (
 	// ProjectIDPrefix prefixes every project id.
 	ProjectIDPrefix = "prj_"
 	// ReferenceIDPrefix prefixes every reference id.
 	ReferenceIDPrefix = "ref_"
+	// AgentRunIDPrefix prefixes every terminal-agent execution record.
+	AgentRunIDPrefix = "agr_"
 
 	ulidLength   = 26
 	ulidAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -56,6 +61,17 @@ func NewProjectID() ProjectID { return ProjectID(newULIDID(ProjectIDPrefix)) }
 // NewReferenceID returns a fresh reference id with the same shape as a project
 // id and its own prefix.
 func NewReferenceID() ReferenceID { return ReferenceID(newULIDID(ReferenceIDPrefix)) }
+
+// NewAgentRunID returns a fresh terminal-agent execution id.
+func NewAgentRunID() AgentRunID { return AgentRunID(newULIDID(AgentRunIDPrefix)) }
+
+// ParseAgentRunID validates s as a canonical agent execution id.
+func ParseAgentRunID(s string) (AgentRunID, error) {
+	if err := parseULIDID(s, AgentRunIDPrefix, "agent run"); err != nil {
+		return "", err
+	}
+	return AgentRunID(s), nil
+}
 
 // newULIDID mints prefix + a canonical ULID.
 func newULIDID(prefix string) string {
@@ -126,6 +142,12 @@ func (r ReferenceID) IsZero() bool { return r == "" }
 
 // String returns the canonical textual form.
 func (p ProjectID) String() string { return string(p) }
+
+// String returns the canonical textual form.
+func (r AgentRunID) String() string { return string(r) }
+
+// IsZero reports whether the id is unset.
+func (r AgentRunID) IsZero() bool { return r == "" }
 
 // IsZero reports whether the id is unset.
 func (p ProjectID) IsZero() bool { return p == "" }

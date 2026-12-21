@@ -60,8 +60,28 @@ func ruleFor(importPath string) (importRule, bool) {
 		return importRule{allowInternal: []string{"internal/domain"}, allowExternal: true}, true
 	case rel == "internal/obs":
 		return importRule{allowExternal: true}, true
+	case isUnder(rel, "internal/llm"):
+		// The provider registry reads merged provider/role configuration
+		// and registers credentials with the redactor; it still cannot reach
+		// the application or a transport interface.
+		return importRule{
+			allowInternal: []string{
+				"internal/domain", "internal/ports", "internal/media",
+				"internal/config", "internal/obs",
+			},
+			allowExternal: true,
+		}, true
+	case isUnder(rel, "internal/agents"):
+		// Terminal-agent adapters own process execution and audit records.
+		// They may read their configuration and redact records, but must not
+		// call the application, store or pipeline.
+		return importRule{
+			allowInternal: []string{
+				"internal/domain", "internal/ports", "internal/config", "internal/obs",
+			},
+			allowExternal: true,
+		}, true
 	case isUnder(rel, "internal/store"),
-		isUnder(rel, "internal/llm"),
 		isUnder(rel, "internal/embed"),
 		isUnder(rel, "internal/media"),
 		isUnder(rel, "internal/analysis"),
@@ -98,6 +118,7 @@ func ruleFor(importPath string) (importRule, bool) {
 				"internal/knowledge", "internal/compose", "internal/eval",
 				"internal/llm", "internal/analysis", "internal/media",
 				"internal/render", "internal/raster", "internal/config", "internal/obs",
+				"internal/agents",
 				// Phase 1 orchestration composes the embedder, the vector
 				// index and the optional ASR client; they are adapters the
 				// application layer is allowed to drive.
@@ -112,7 +133,7 @@ func ruleFor(importPath string) (importRule, bool) {
 		return importRule{
 			allowInternal: []string{
 				"internal/app", "internal/config", "internal/obs",
-				"internal/domain", "internal/ports",
+				"internal/domain", "internal/ports", "internal/agents",
 			},
 			allowExternal: true,
 		}, true

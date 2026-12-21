@@ -114,7 +114,7 @@ func (c *Client) completeJSON(ctx context.Context, system string, input any, tem
 		},
 		Temperature: temperature,
 	}
-	req.ResponseFormat.Type = "json_object"
+	req.ResponseFormat = &chatResponseType{Type: "json_object"}
 	rawReq, err := json.Marshal(req)
 	if err != nil {
 		return nil, domain.E(domain.CodeInternal, "encode creative HTTP request: %v", err).WithCause(err)
@@ -123,10 +123,7 @@ func (c *Client) completeJSON(ctx context.Context, system string, input any, tem
 	if err != nil {
 		return nil, domain.E(domain.CodeInternal, "build creative request: %v", err).WithCause(err)
 	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	if c.apiKey != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
-	}
+	c.applyHeaders(httpReq)
 	resp, err := c.http.Do(httpReq)
 	if err != nil {
 		return nil, domain.E(domain.CodeTransient, "creative request failed").WithCause(err)

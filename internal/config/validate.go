@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -24,6 +25,12 @@ const (
 	// minASRTimeoutMS and maxASRTimeoutMS bound one transcription request.
 	minASRTimeoutMS = 1000
 	maxASRTimeoutMS = 1_800_000
+	// Agent timeouts and output caps are deliberately bounded: an agent is a
+	// child process whose output is captured in memory.
+	minAgentTimeoutMS = 1000
+	maxAgentTimeoutMS = 1_800_000
+	minAgentOutput    = 1024
+	maxAgentOutput    = 16 << 20
 )
 
 // urlProblem validates an http(s) URL without importing net/url into the
@@ -115,6 +122,13 @@ func (c Config) validate(label func(key string) string) error {
 		}
 	}
 
+	knownProviders := map[string]bool{}
+	for id := range c.Providers {
+		knownProviders[id] = true
+	}
+	if c.LLM.Enabled() {
+		knownProviders["openai"] = true
+	}
 	for _, role := range sortedKeys(c.Roles) {
 		if strings.TrimSpace(role) == "" {
 			add("roles", "role name must not be empty")
@@ -122,8 +136,20 @@ func (c Config) validate(label func(key string) string) error {
 		}
 		if !isRoleBinding(c.Roles[role]) {
 			add("roles."+role, `must be "provider/model", got %q`, c.Roles[role])
+			continue
+		}
+		// Historical configs may contain [roles] while no provider is
+		// configured at all; those bindings were inert. Once a provider
+		// exists, an unknown name is a real configuration error.
+		if len(knownProviders) > 0 {
+			provider, _, _ := strings.Cut(c.Roles[role], "/")
+			if !knownProviders[provider] {
+				add("roles."+role, "names unknown provider %q", provider)
+			}
 		}
 	}
+	c.validateProviders(add)
+	c.validateAgents(add)
 
 	switch c.Analysis.Level {
 	case LevelStructural, LevelStandard, LevelDeep:
@@ -239,6 +265,131 @@ func (c Config) validate(label func(key string) string) error {
 	}
 
 	return errors.Join(problems...)
+}
+
+// validateProviders checks every independently configured provider instance.
+// Unknown fields are rejected by the strict decode; this checks values.
+func (c Config) validateProviders(add func(key, format string, args ...any)) {
+	for _, id := range sortedStringKeys(c.Providers) {
+		p := c.Providers[id]
+		key := "providers." + id
+		if problem := tableIDProblem(id); problem != "" {
+			add(key, "%s", problem)
+		}
+		kind := p.Kind
+		if kind == "" {
+			kind = "openai-compatible"
+		}
+		if kind != "openai-compatible" {
+			add(key+".kind", "must be openai-compatible in this phase, got %q", p.Kind)
+		}
+		if p.BaseURL == "" {
+			add(key+".base_url", "must be set")
+		} else if problem := urlProblem(p.BaseURL); problem != "" {
+			add(key+".base_url", "%s", problem)
+		}
+		if p.APIKeyEnv != "" && !isEnvName(p.APIKeyEnv) {
+			add(key+".api_key_env", "must be an environment variable name, got %q", p.APIKeyEnv)
+		}
+		if p.TimeoutMS != 0 && (p.TimeoutMS < minASRTimeoutMS || p.TimeoutMS > maxASRTimeoutMS) {
+			add(key+".timeout_ms", "must be %d-%d, got %d", minASRTimeoutMS, maxASRTimeoutMS, p.TimeoutMS)
+		}
+		for _, header := range sortedStringKeys(p.Headers) {
+			if strings.TrimSpace(header) == "" {
+				add(key+".headers", "header name must not be empty")
+			}
+			if strings.ContainsAny(header+p.Headers[header], "\r\n") {
+				add(key+".headers."+header, "must not contain a newline")
+			}
+		}
+	}
+}
+
+// validateAgents checks terminal-agent executable configuration. Presence of
+// the executable is checked at run time, not load time, so a shared config can
+// be used on a machine where an agent is not installed.
+func (c Config) validateAgents(add func(key, format string, args ...any)) {
+	for _, id := range sortedStringKeys(c.Agents) {
+		a := c.Agents[id]
+		key := "agents." + id
+		if problem := tableIDProblem(id); problem != "" {
+			add(key, "%s", problem)
+		}
+		kind := a.Kind
+		if kind == "" {
+			kind = "command"
+		}
+		switch kind {
+		case "command", "opencode":
+		default:
+			add(key+".kind", "must be command or opencode, got %q", a.Kind)
+		}
+		if strings.TrimSpace(a.Executable) == "" {
+			add(key+".executable", "must be set")
+		} else if strings.ContainsRune(a.Executable, 0) {
+			add(key+".executable", "must not contain NUL")
+		} else if strings.ContainsAny(a.Executable, `/\\`) && !filepath.IsAbs(a.Executable) {
+			add(key+".executable", "must be an absolute path or a bare executable name")
+		}
+		if a.WorkingDir != "" && !filepath.IsAbs(a.WorkingDir) {
+			add(key+".working_dir", "must be an absolute path")
+		}
+		if a.TimeoutMS != 0 && (a.TimeoutMS < minAgentTimeoutMS || a.TimeoutMS > maxAgentTimeoutMS) {
+			add(key+".timeout_ms", "must be %d-%d, got %d", minAgentTimeoutMS, maxAgentTimeoutMS, a.TimeoutMS)
+		}
+		if a.MaxOutputBytes != 0 && (a.MaxOutputBytes < minAgentOutput || a.MaxOutputBytes > maxAgentOutput) {
+			add(key+".max_output_bytes", "must be %d-%d, got %d", minAgentOutput, maxAgentOutput, a.MaxOutputBytes)
+		}
+		switch a.Permissions {
+		case "", "read-only", "workspace-write":
+		default:
+			add(key+".permissions", "must be read-only or workspace-write, got %q", a.Permissions)
+		}
+		switch a.PromptVia {
+		case "", "stdin", "arg":
+		default:
+			add(key+".prompt_via", "must be stdin or arg, got %q", a.PromptVia)
+		}
+		for _, env := range sortedStringKeys(a.Env) {
+			if !isEnvName(env) {
+				add(key+".env."+env, "must be a valid environment variable name")
+			}
+			if reservedAgentEnv[env] {
+				add(key+".env."+env, "must not override a process-control variable")
+			}
+			if strings.ContainsRune(a.Env[env], 0) {
+				add(key+".env."+env, "must not contain NUL")
+			}
+		}
+	}
+}
+
+var reservedAgentEnv = map[string]bool{
+	"PATH": true, "HOME": true, "LD_PRELOAD": true, "LD_LIBRARY_PATH": true,
+	"DYLD_INSERT_LIBRARIES": true, "NODE_OPTIONS": true,
+}
+
+// tableIDProblem rejects names that would make a dotted key or a role binding
+// ambiguous.
+func tableIDProblem(id string) string {
+	switch {
+	case strings.TrimSpace(id) == "":
+		return "name must not be empty"
+	case len([]rune(id)) > maxNameLength:
+		return fmt.Sprintf("name must be at most %d characters", maxNameLength)
+	case strings.ContainsAny(id, " .\\/\t\r\n"):
+		return "name must not contain whitespace, a dot, or a path separator"
+	}
+	return ""
+}
+
+func sortedStringKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for key := range m {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // isRoleBinding accepts "provider/model": both halves non-empty and neither

@@ -35,21 +35,26 @@ const maxImages = 8
 // Options configures the client. Secrets arrive as values assembled by app from
 // an environment variable named in configuration, never from a flag.
 type Options struct {
+	Provider   string
 	BaseURL    string
 	Model      string
 	APIKey     string
 	Timeout    time.Duration
+	Headers    map[string]string
 	HTTPClient *http.Client
 }
 
-// Client is a ports.MotionInterpreter.
+// Client implements the generic LLM port and the two Phase 3–5 domain ports.
 type Client struct {
 	endpoint string
+	provider string
 	model    string
 	apiKey   string
+	headers  map[string]string
 	http     *http.Client
 }
 
+var _ ports.LLM = (*Client)(nil)
 var _ ports.MotionInterpreter = (*Client)(nil)
 
 // New validates the endpoint. Missing configuration is CodeConfig, because it
@@ -77,19 +82,56 @@ func New(opts Options) (*Client, error) {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: timeout}
 	}
+	provider := strings.TrimSpace(opts.Provider)
+	if provider == "" {
+		provider = "openai-compatible"
+	}
+	headers := make(map[string]string, len(opts.Headers))
+	for key, value := range opts.Headers {
+		headers[key] = value
+	}
 	return &Client{
 		endpoint: strings.TrimRight(base, "/") + "/chat/completions",
-		model:    model, apiKey: strings.TrimSpace(opts.APIKey), http: httpClient,
+		provider: provider, model: model, apiKey: strings.TrimSpace(opts.APIKey),
+		headers: headers, http: httpClient,
 	}, nil
 }
 
+// Identity names the provider instance and model for provenance.
+func (c *Client) Identity() ports.LLMIdentity {
+	return ports.LLMIdentity{Provider: c.provider, Model: c.model}
+}
+
+// Capabilities advertises only what this adapter implements. JSON schema and
+// streaming are deliberately false; a caller that needs them fails before a
+// request instead of receiving a silently weaker format.
+func (c *Client) Capabilities() ports.LLMCapabilities {
+	return ports.LLMCapabilities{
+		StructuredOutput: true,
+		Vision:           true,
+	}
+}
+
+func (c *Client) applyHeaders(req *http.Request) {
+	req.Header.Set("Content-Type", "application/json")
+	if c.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	}
+	for key, value := range c.headers {
+		req.Header.Set(key, value)
+	}
+}
+
 type chatRequest struct {
-	Model          string        `json:"model"`
-	Messages       []chatMessage `json:"messages"`
-	Temperature    float64       `json:"temperature"`
-	ResponseFormat struct {
-		Type string `json:"type"`
-	} `json:"response_format"`
+	Model          string            `json:"model"`
+	Messages       []chatMessage     `json:"messages"`
+	Temperature    float64           `json:"temperature"`
+	MaxTokens      int               `json:"max_tokens,omitempty"`
+	ResponseFormat *chatResponseType `json:"response_format,omitempty"`
+}
+
+type chatResponseType struct {
+	Type string `json:"type"`
 }
 
 type chatMessage struct {
@@ -116,6 +158,11 @@ type chatResponse struct {
 			Content string `json:"content"`
 		} `json:"message"`
 	} `json:"choices"`
+	Usage struct {
+		PromptTokens     int `json:"prompt_tokens"`
+		CompletionTokens int `json:"completion_tokens"`
+		TotalTokens      int `json:"total_tokens"`
+	} `json:"usage"`
 }
 
 type inferenceBody struct {
@@ -174,7 +221,7 @@ func (c *Client) Interpret(ctx context.Context, input domain.MotionInferenceInpu
 		},
 		Temperature: 0.2,
 	}
-	req.ResponseFormat.Type = "json_object"
+	req.ResponseFormat = &chatResponseType{Type: "json_object"}
 	body, err := json.Marshal(req)
 	if err != nil {
 		return domain.MotionInference{}, domain.E(domain.CodeInternal, "encode interpretation request: %v", err).WithCause(err)
@@ -183,10 +230,7 @@ func (c *Client) Interpret(ctx context.Context, input domain.MotionInferenceInpu
 	if err != nil {
 		return domain.MotionInference{}, domain.E(domain.CodeInternal, "build interpretation request: %v", err).WithCause(err)
 	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	if c.apiKey != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
-	}
+	c.applyHeaders(httpReq)
 	resp, err := c.http.Do(httpReq)
 	if err != nil {
 		return domain.MotionInference{}, domain.E(domain.CodeTransient, "interpretation request failed").WithCause(err)
@@ -274,6 +318,123 @@ func (c *Client) Interpret(ctx context.Context, input domain.MotionInferenceInpu
 		})
 	}
 	return out, nil
+}
+
+// Complete is the provider-neutral chat request used by new callers. It does
+// not validate domain JSON; typed planners remain responsible for their own
+// schemas and repair loops.
+func (c *Client) Complete(ctx context.Context, in ports.LLMRequest) (ports.LLMResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return ports.LLMResponse{}, domain.E(domain.CodeCanceled, "LLM request canceled").WithCause(err)
+	}
+	messages := make([]chatMessage, 0, len(in.Messages)+1)
+	if strings.TrimSpace(in.System) != "" {
+		messages = append(messages, chatMessage{Role: "system", Content: in.System})
+	}
+	for i, message := range in.Messages {
+		role := strings.TrimSpace(message.Role)
+		if role == "" {
+			return ports.LLMResponse{}, domain.E(domain.CodeValidation, "LLM message %d has no role", i)
+		}
+		content, err := messageContent(message)
+		if err != nil {
+			return ports.LLMResponse{}, err
+		}
+		messages = append(messages, chatMessage{Role: role, Content: content})
+	}
+	if len(messages) == 0 {
+		return ports.LLMResponse{}, domain.E(domain.CodeValidation, "LLM request has no messages")
+	}
+	temperature := 0.2
+	if in.Temperature != nil {
+		temperature = *in.Temperature
+	}
+	if temperature < 0 || temperature > 2 {
+		return ports.LLMResponse{}, domain.E(domain.CodeValidation, "LLM temperature %g is outside 0-2", temperature)
+	}
+	req := chatRequest{Model: c.model, Messages: messages, Temperature: temperature, MaxTokens: in.MaxTokens}
+	switch in.ResponseFormat {
+	case "", "text":
+	case "json":
+		req.ResponseFormat = &chatResponseType{Type: "json_object"}
+	case "json_schema":
+		if !c.Capabilities().JSONSchema {
+			return ports.LLMResponse{}, domain.E(domain.CodeCapability,
+				"provider %s does not support json_schema response format", c.provider)
+		}
+	default:
+		return ports.LLMResponse{}, domain.E(domain.CodeValidation,
+			"unknown response format %q", in.ResponseFormat)
+	}
+	rawReq, err := json.Marshal(req)
+	if err != nil {
+		return ports.LLMResponse{}, domain.E(domain.CodeInternal, "encode LLM request: %v", err).WithCause(err)
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(rawReq))
+	if err != nil {
+		return ports.LLMResponse{}, domain.E(domain.CodeInternal, "build LLM request: %v", err).WithCause(err)
+	}
+	c.applyHeaders(httpReq)
+	resp, err := c.http.Do(httpReq)
+	if err != nil {
+		return ports.LLMResponse{}, domain.E(domain.CodeTransient, "LLM request to %s failed", c.provider).WithCause(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil {
+		return ports.LLMResponse{}, domain.E(domain.CodeTransient, "read LLM response").WithCause(err)
+	}
+	if len(raw) > maxResponseBytes {
+		return ports.LLMResponse{}, domain.E(domain.CodeCapability, "LLM response exceeds %d bytes", maxResponseBytes)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return ports.LLMResponse{}, statusError(resp.StatusCode, raw)
+	}
+	var parsed chatResponse
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return ports.LLMResponse{}, domain.E(domain.CodeCapability,
+			"LLM endpoint returned invalid JSON: %v", err).WithCause(err)
+	}
+	if len(parsed.Choices) == 0 {
+		return ports.LLMResponse{}, domain.E(domain.CodeCapability, "LLM response has no choices")
+	}
+	return ports.LLMResponse{
+		Identity: c.Identity(),
+		Content:  parsed.Choices[0].Message.Content,
+		Usage: ports.LLMUsage{
+			PromptTokens:     parsed.Usage.PromptTokens,
+			CompletionTokens: parsed.Usage.CompletionTokens,
+			TotalTokens:      parsed.Usage.TotalTokens,
+		},
+	}, nil
+}
+
+func messageContent(message ports.LLMMessage) (any, error) {
+	if len(message.Images) == 0 {
+		return message.Content, nil
+	}
+	parts := make([]any, 0, 1+len(message.Images))
+	if message.Content != "" {
+		parts = append(parts, textPart{Type: "text", Text: message.Content})
+	}
+	for i, image := range message.Images {
+		url := strings.TrimSpace(image.URL)
+		if url == "" {
+			if len(image.Data) == 0 {
+				return nil, domain.E(domain.CodeValidation, "LLM image %d has neither data nor URL", i)
+			}
+			media := image.MediaType
+			if media == "" {
+				media = "image/jpeg"
+			}
+			url = "data:" + media + ";base64," + base64.StdEncoding.EncodeToString(image.Data)
+		}
+		var part imagePart
+		part.Type = "image_url"
+		part.ImageURL.URL = url
+		parts = append(parts, part)
+	}
+	return parts, nil
 }
 
 const systemPrompt = `You interpret motion in reference videos for a motion-design library.

@@ -419,6 +419,7 @@ const (
 	kindFloat
 	kindBool
 	kindIntPair
+	kindStringList
 )
 
 // fieldKinds lists every v1 leaf. `roles.*` is open-ended and handled by
@@ -437,6 +438,10 @@ var fieldKinds = map[string]kind{
 	"asr.api_key_env":          kindString,
 	"asr.language":             kindString,
 	"asr.timeout_ms":           kindInt,
+	"llm.base_url":             kindString,
+	"llm.model":                kindString,
+	"llm.api_key_env":          kindString,
+	"llm.timeout_ms":           kindInt,
 	"index.vector_backend":     kindString,
 	"render.raster":            kindString,
 	"render.crf":               kindInt,
@@ -447,21 +452,72 @@ var fieldKinds = map[string]kind{
 // tableNames are the v1 tables. A table name holding a scalar is a type error
 // worth naming precisely; subkeys are checked individually.
 var tableNames = map[string]bool{
-	"project":  true,
-	"roles":    true,
-	"analysis": true,
-	"asr":      true,
-	"index":    true,
-	"render":   true,
-	"budget":   true,
+	"project":   true,
+	"roles":     true,
+	"analysis":  true,
+	"asr":       true,
+	"llm":       true,
+	"providers": true,
+	"agents":    true,
+	"index":     true,
+	"render":    true,
+	"budget":    true,
 }
 
 func kindOf(path string) (kind, bool) {
 	if role, ok := strings.CutPrefix(path, "roles."); ok && role != "" {
 		return kindString, true
 	}
+	if k, ok := dynamicKind(path); ok {
+		return k, true
+	}
 	k, ok := fieldKinds[path]
 	return k, ok
+}
+
+// dynamicKind types the open-ended provider and agent tables. Only leaves are
+// returned: the strict TOML decode remains responsible for rejecting fields
+// that neither this table nor the target struct knows.
+func dynamicKind(path string) (kind, bool) {
+	parts := strings.SplitN(path, ".", 4)
+	if len(parts) < 3 || parts[1] == "" {
+		return 0, false
+	}
+	switch parts[0] {
+	case "providers":
+		if len(parts) == 4 && parts[2] == "headers" && parts[3] != "" {
+			return kindString, true
+		}
+		if len(parts) != 3 {
+			return 0, false
+		}
+		switch parts[2] {
+		case "kind", "base_url", "model", "api_key_env":
+			return kindString, true
+		case "timeout_ms":
+			return kindInt, true
+		}
+	case "agents":
+		if len(parts) == 4 && parts[2] == "env" && parts[3] != "" {
+			return kindString, true
+		}
+		if len(parts) != 3 {
+			return 0, false
+		}
+		switch parts[2] {
+		case "kind", "executable", "working_dir", "permissions", "model", "prompt_via":
+			return kindString, true
+		case "args":
+			return kindStringList, true
+		case "timeout_ms":
+			return kindInt, true
+		case "max_output_bytes":
+			return kindInt, true
+		case "auto_approve":
+			return kindBool, true
+		}
+	}
+	return 0, false
 }
 
 // checkTypes validates one file layer's value types against fieldKinds. Doing
@@ -521,6 +577,16 @@ func (k kind) check(v any) string {
 		for _, value := range values {
 			if _, ok := value.(int64); !ok {
 				return "expected [width, height] as two integers, got " + tomlTypeName(value)
+			}
+		}
+	case kindStringList:
+		values, ok := v.([]any)
+		if !ok {
+			return "expected an array of strings, got " + tomlTypeName(v)
+		}
+		for _, value := range values {
+			if _, ok := value.(string); !ok {
+				return "expected an array of strings, got " + tomlTypeName(value)
 			}
 		}
 	}
@@ -586,6 +652,8 @@ func (k kind) shape() string {
 		return "true or false"
 	case kindIntPair:
 		return "WxH, e.g. 1920x1080"
+	case kindStringList:
+		return "an array of strings"
 	}
 	return "a string"
 }

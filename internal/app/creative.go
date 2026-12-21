@@ -4,13 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 
 	"newton/internal/domain"
 	"newton/internal/knowledge"
-	"newton/internal/llm/openaicompat"
+	"newton/internal/llm"
 	"newton/internal/ports"
 	"newton/internal/store/sqlite"
 )
@@ -592,19 +591,21 @@ func (s *Service) creativePlanner() (ports.CreativePlanner, error) {
 	if s.planner != nil {
 		return s.planner, nil
 	}
-	cfg := s.cfg.Config.LLM
-	if !cfg.Enabled() {
-		return nil, domain.E(domain.CodeConfig, "no creative planner endpoint is configured").
-			WithHint("set [llm] base_url and model in config.toml; Phase 3 never fabricates a direction or storyboard")
+	registry, err := llm.New(s.cfg.Config, s.cfg.Sources)
+	if err != nil {
+		return nil, err
 	}
-	key := ""
-	if cfg.APIKeyEnv != "" {
-		key = os.Getenv(cfg.APIKeyEnv)
+	binding, err := registry.Resolve("plan")
+	if err != nil {
+		return nil, err
 	}
-	return openaicompat.New(openaicompat.Options{
-		BaseURL: cfg.BaseURL, Model: cfg.Model, APIKey: key,
-		Timeout: timeMillis(cfg.TimeoutMS),
-	})
+	planner, ok := binding.LLM.(ports.CreativePlanner)
+	if !ok {
+		return nil, domain.E(domain.CodeCapability,
+			"provider %s cannot produce typed creative plans", binding.Provider).
+			WithHint("bind the plan role to an adapter that implements creative planning")
+	}
+	return planner, nil
 }
 
 func (s *Service) creativeLibrary(ctx context.Context, projectID domain.ProjectID, brief domain.CreativeBrief) ([]domain.Recipe, []domain.MotionPattern, []domain.Primitive, error) {
