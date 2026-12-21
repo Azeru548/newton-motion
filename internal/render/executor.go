@@ -170,6 +170,7 @@ func (e *Executor) Render(ctx context.Context, req Request) (Result, error) {
 		Storyboard: domain.StoryboardRef{
 			ID: req.Storyboard.ID, Revision: req.Storyboard.Revision,
 			ContentHash: req.Storyboard.ContentHash, BriefHash: req.Storyboard.BriefHash,
+			DirectionID: req.Storyboard.DirectionID,
 		},
 		Spec: req.Spec, Assets: req.Inputs, Scenes: scenes,
 		FrameHashes: hex.EncodeToString(frameHashes.Sum(nil)),

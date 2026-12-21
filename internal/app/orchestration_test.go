@@ -64,8 +64,9 @@ func (f *fakeLLM) Complete(ctx context.Context, req ports.LLMRequest) (ports.LLM
 	if f.complete != nil {
 		return f.complete(ctx, req)
 	}
+	content, _ := json.Marshal(validDirectionProposal())
 	return ports.LLMResponse{
-		Identity: f.Identity(), Content: `{"direction":"editorial","cited":true}`,
+		Identity: f.Identity(), Content: string(content),
 		Usage: ports.LLMUsage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15},
 	}, nil
 }
@@ -125,7 +126,7 @@ func TestOrchestrationProviderTaskValidatesAndAutoAccepts(t *testing.T) {
 	}})
 
 	input, _ := json.Marshal(domain.ProviderTaskInput{
-		Prompt: "Propose a direction JSON object.", RequiredKeys: []string{"direction", "cited"},
+		Prompt: "Propose a direction JSON object.", RequiredKeys: []string{"name", "decisions"},
 	})
 	task, err := service.SubmitTask(context.Background(), SubmitTaskOptions{
 		ProjectRef: project.ID.String(), Type: domain.TaskTypeCreativeDirection, Input: input,
@@ -190,6 +191,87 @@ func TestOrchestrationProviderTaskValidatesAndAutoAccepts(t *testing.T) {
 	}
 	if badDone.Validation == nil || badDone.Validation.Valid {
 		t.Fatalf("bad validation = %+v", badDone.Validation)
+	}
+}
+
+func TestOrchestrationProviderTypedValidationRejectsInvalidContracts(t *testing.T) {
+	llm := &fakeLLM{}
+	service, work := newOrchestrationService(t, nil, nil, fakeBinder{binding: LLMBinding{Provider: "fake", Model: "model-1", LLM: llm}})
+	project := mustProject(t, service, work)
+	ref := mustReference(t, service, project, []byte("typed-validation"))
+	setShots(t, service, ref, shotSpec{ordinal: 0, r: domain.TimeRange{Start: 0, End: 4000}, scene: domain.SceneAnalysis{
+		Composition: domain.CompositionPayload{ShotSize: domain.ShotWide},
+		Motion:      domain.MotionPayload{Category: domain.MotionStatic},
+	}})
+	shotID := domain.SegmentID(ref.ID, domain.SegmentShot, 0)
+	ctx := context.Background()
+
+	// A direction proposal with a fabricated recipe citation has the required
+	// keys and valid shape, but fails Newton's library reference check.
+	proposal := validDirectionProposal()
+	proposal.Decisions[0].RecipeIDs = []string{"rcp_fabricated"}
+	badDirection, _ := json.Marshal(proposal)
+	llm.complete = func(context.Context, ports.LLMRequest) (ports.LLMResponse, error) {
+		return ports.LLMResponse{Identity: llm.Identity(), Content: string(badDirection)}, nil
+	}
+	dirInput, _ := json.Marshal(domain.ProviderTaskInput{Prompt: "Direction", RequiredKeys: []string{"name", "decisions"}})
+	dirTask, err := service.SubmitTask(ctx, SubmitTaskOptions{
+		ProjectRef: project.ID.String(), Type: domain.TaskTypeCreativeDirection, Input: dirInput,
+	})
+	if err != nil {
+		t.Fatalf("SubmitTask direction: %v", err)
+	}
+	dirDone, err := service.RunTask(ctx, dirTask.ID.String())
+	if err == nil || dirDone.Status != domain.TaskFailed || dirDone.FailureClass != domain.FailureValidation {
+		t.Fatalf("fabricated direction = %+v, err=%v", dirDone, err)
+	}
+	if dirDone.Validation == nil || !strings.Contains(strings.Join(dirDone.Validation.Problems, ";"), "unknown recipe_id") {
+		t.Fatalf("direction problems = %+v", dirDone.Validation)
+	}
+
+	// Unknown fields are rejected by the typed direction contract.
+	llm.complete = func(context.Context, ports.LLMRequest) (ports.LLMResponse, error) {
+		return ports.LLMResponse{Identity: llm.Identity(), Content: `{"name":"x","decisions":[],"extra":true}`}, nil
+	}
+	extraTask, err := service.SubmitTask(ctx, SubmitTaskOptions{
+		ProjectRef: project.ID.String(), Type: domain.TaskTypeCreativeDirection, Input: dirInput,
+	})
+	if err != nil {
+		t.Fatalf("SubmitTask extra field: %v", err)
+	}
+	extraDone, err := service.RunTask(ctx, extraTask.ID.String())
+	if err == nil || extraDone.Status != domain.TaskFailed || !strings.Contains(strings.Join(extraDone.Validation.Problems, ";"), "unknown field") {
+		t.Fatalf("unknown field direction = %+v, err=%v", extraDone, err)
+	}
+
+	// Interpretation claims must name a real project segment and stay inside
+	// its range; a valid typed claim is accepted.
+	interpInput, _ := json.Marshal(domain.ProviderTaskInput{Prompt: "Interpret", RequiredKeys: []string{"patterns"}})
+	llm.complete = func(context.Context, ports.LLMRequest) (ports.LLMResponse, error) {
+		return ports.LLMResponse{Identity: llm.Identity(), Content: `{"model":"m","patterns":[{"segment_id":"seg_missing","kind":"camera","behavior":"camera.static","start_ms":0,"end_ms":1000,"confidence":0.5,"rationale":"test"}]}`}, nil
+	}
+	badInterpTask, err := service.SubmitTask(ctx, SubmitTaskOptions{
+		ProjectRef: project.ID.String(), Type: domain.TaskTypeCreativeInterpret, Input: interpInput,
+	})
+	if err != nil {
+		t.Fatalf("SubmitTask interpret: %v", err)
+	}
+	badInterp, err := service.RunTask(ctx, badInterpTask.ID.String())
+	if err == nil || badInterp.Status != domain.TaskFailed || !strings.Contains(strings.Join(badInterp.Validation.Problems, ";"), "unknown segment_id") {
+		t.Fatalf("bad interpretation = %+v, err=%v", badInterp, err)
+	}
+	llm.complete = func(context.Context, ports.LLMRequest) (ports.LLMResponse, error) {
+		return ports.LLMResponse{Identity: llm.Identity(), Content: `{"model":"m","patterns":[{"segment_id":"` + shotID + `","kind":"camera","behavior":"camera.static","start_ms":0,"end_ms":4000,"confidence":0.8,"rationale":"static framing"}]}`}, nil
+	}
+	goodInterpTask, err := service.SubmitTask(ctx, SubmitTaskOptions{
+		ProjectRef: project.ID.String(), Type: domain.TaskTypeCreativeInterpret, Input: interpInput,
+	})
+	if err != nil {
+		t.Fatalf("SubmitTask good interpret: %v", err)
+	}
+	goodInterp, err := service.RunTask(ctx, goodInterpTask.ID.String())
+	if err != nil || goodInterp.Status != domain.TaskAccepted || goodInterp.Validation == nil || !goodInterp.Validation.Valid {
+		t.Fatalf("good interpretation = %+v, err=%v", goodInterp, err)
 	}
 }
 
@@ -515,7 +597,7 @@ func TestOrchestrationRoutingTaskTypesAndDependencies(t *testing.T) {
 	}
 
 	// Dependencies: a task cannot run until its dependency is accepted.
-	providerInput, _ := json.Marshal(domain.ProviderTaskInput{Prompt: "Plan", RequiredKeys: []string{"direction"}})
+	providerInput, _ := json.Marshal(domain.ProviderTaskInput{Prompt: "Plan", RequiredKeys: []string{"name", "decisions"}})
 	depTask, err := service.SubmitTask(context.Background(), SubmitTaskOptions{
 		ProjectRef: project.ID.String(), Type: domain.TaskTypeCreativeDirection, Input: providerInput,
 	})

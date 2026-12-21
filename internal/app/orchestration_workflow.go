@@ -223,7 +223,7 @@ func (s *Service) RunProductionWorkflow(ctx context.Context, projectRef string, 
 	} else {
 		add(WorkflowStage{Name: "refinement", Status: "skipped", Detail: "no refinement needed or supplied"})
 	}
-	if result.QA != nil && result.QA.Status != domain.QAPassed {
+	if result.QA != nil && result.QA.Status != domain.QAPassed && result.QA.Status != domain.QARevalidated {
 		result.Status = "qa_failed"
 		return result, nil
 	}

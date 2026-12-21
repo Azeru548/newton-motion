@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -973,6 +974,9 @@ func (s *Service) runProviderTask(parent context.Context, task *domain.Task, con
 		result.ObservationCount, result.RecipeCount = contractResultMetadata(contractRaw)
 	task.Result = result
 	output, problems := domain.ParseRequiredKeys(resp.Content, in.RequiredKeys)
+	if len(problems) == 0 {
+		problems = append(problems, s.validateTypedProviderOutput(runCtx, task, output)...)
+	}
 	validation := &domain.TaskValidation{
 		Valid: len(problems) == 0, ExpectedOutputs: append([]string(nil), task.ExpectedOutputs...),
 		Problems: problems, CheckedAt: s.nowMillis(),
@@ -994,6 +998,137 @@ func (s *Service) runProviderTask(parent context.Context, task *domain.Task, con
 		return *task, err
 	}
 	return *task, nil
+}
+
+// decodeStrictJSON decodes one JSON object and rejects unknown fields and
+// trailing tokens. Typed provider outputs use the same domain contracts as
+// generated creative artifacts.
+func decodeStrictJSON(raw []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); err != io.EOF {
+		return errors.New("unexpected trailing JSON content")
+	}
+	return nil
+}
+
+func (s *Service) validateTypedProviderOutput(ctx context.Context, task *domain.Task, output json.RawMessage) []string {
+	switch task.Type {
+	case domain.TaskTypeCreativeDirection:
+		return s.validateDirectionTaskOutput(ctx, task.ProjectID, output)
+	case domain.TaskTypeCreativeInterpret:
+		return s.validateInterpretTaskOutput(ctx, task.ProjectID, output)
+	default:
+		return nil
+	}
+}
+
+// validateDirectionTaskOutput enforces the typed direction proposal contract
+// and requires every cited recipe, pattern and primitive to exist in Newton's
+// stored library for the project.
+func (s *Service) validateDirectionTaskOutput(ctx context.Context, projectID domain.ProjectID, output json.RawMessage) []string {
+	var proposal domain.DirectionProposal
+	if err := decodeStrictJSON(output, &proposal); err != nil {
+		return []string{"direction output is not a typed direction proposal: " + err.Error()}
+	}
+	var problems []string
+	if err := proposal.ValidateProposal(); err != nil {
+		problems = append(problems, "direction proposal: "+err.Error())
+	}
+	db, err := s.DB(ctx)
+	if err != nil {
+		return append(problems, "load creative library: "+err.Error())
+	}
+	allRecipes, err := db.Recipes().List(ctx, sqlstore.RecipeFilter{ProjectID: projectID, IncludeGlobal: true})
+	if err != nil {
+		return append(problems, "load recipes: "+err.Error())
+	}
+	recipeSet := map[string]bool{}
+	for _, recipe := range allRecipes {
+		if recipe.Status == domain.RecipeValidated || recipe.Status == domain.RecipePromoted {
+			recipeSet[recipe.ID.String()] = true
+		}
+	}
+	patterns, err := db.Patterns().List(ctx, sqlstore.PatternFilter{ProjectID: projectID})
+	if err != nil {
+		return append(problems, "load patterns: "+err.Error())
+	}
+	patternSet := map[string]bool{}
+	for _, pattern := range patterns {
+		patternSet[pattern.ID.String()] = true
+	}
+	primitives, err := s.ListPrimitives(ctx)
+	if err != nil {
+		return append(problems, "load primitives: "+err.Error())
+	}
+	primitiveSet := map[string]domain.Primitive{}
+	for _, primitive := range primitives {
+		primitiveSet[primitive.Name] = primitive
+	}
+	problems = append(problems, validateProposalReferences(proposal, recipeSet, patternSet, primitiveSet)...)
+	return problems
+}
+
+// validateInterpretTaskOutput enforces the typed motion-inference contract and
+// requires every claim to cite a real segment inside this project's references.
+func (s *Service) validateInterpretTaskOutput(ctx context.Context, projectID domain.ProjectID, output json.RawMessage) []string {
+	var inference domain.MotionInference
+	if err := decodeStrictJSON(output, &inference); err != nil {
+		return []string{"interpret output is not a typed motion inference: " + err.Error()}
+	}
+	var problems []string
+	if len(inference.Patterns) == 0 && strings.TrimSpace(inference.Summary) == "" {
+		problems = append(problems, "interpret output has no patterns or summary")
+	}
+	if len(inference.Patterns) > 64 {
+		problems = append(problems, "interpret output exceeds 64 patterns")
+	}
+	db, err := s.DB(ctx)
+	if err != nil {
+		return append(problems, "load reference segments: "+err.Error())
+	}
+	refs, err := db.References().List(ctx, projectID)
+	if err != nil {
+		return append(problems, "load references: "+err.Error())
+	}
+	segments := map[string]domain.Segment{}
+	for _, ref := range refs {
+		items, err := db.Segments().ListForReference(ctx, ref.ID)
+		if err != nil {
+			return append(problems, "load segments: "+err.Error())
+		}
+		for _, segment := range items {
+			segments[segment.ID] = segment
+		}
+	}
+	for i, claim := range inference.Patterns {
+		segment, ok := segments[claim.SegmentID]
+		if !ok {
+			problems = append(problems, "patterns["+strconv.Itoa(i)+"]: unknown segment_id "+strconv.Quote(claim.SegmentID))
+			continue
+		}
+		if !claim.Kind.Valid() {
+			problems = append(problems, "patterns["+strconv.Itoa(i)+"]: unknown kind "+strconv.Quote(string(claim.Kind)))
+		}
+		behavior := strings.TrimSpace(claim.Behavior)
+		if behavior == "" || strings.ContainsAny(behavior, " \t\n") {
+			problems = append(problems, "patterns["+strconv.Itoa(i)+"]: invalid behavior "+strconv.Quote(claim.Behavior))
+		}
+		if claim.Start < segment.Range.Start || claim.End > segment.Range.End || claim.End <= claim.Start {
+			problems = append(problems, "patterns["+strconv.Itoa(i)+"]: range is outside segment "+claim.SegmentID)
+		}
+		if claim.Confidence <= 0 || claim.Confidence > 1 {
+			problems = append(problems, "patterns["+strconv.Itoa(i)+"]: confidence is outside (0,1]")
+		}
+		if strings.TrimSpace(claim.Rationale) == "" {
+			problems = append(problems, "patterns["+strconv.Itoa(i)+"]: rationale is empty")
+		}
+	}
+	return problems
 }
 
 func contractCitations(raw []byte) []string {
@@ -1439,7 +1574,13 @@ func (s *Service) AcceptTask(ctx context.Context, opts TaskReviewOptions) (domai
 		}
 		artifacts = append(artifacts, artifact)
 	}
+	db, err := s.DB(ctx)
+	if err != nil {
+		return domain.Task{}, err
+	}
 	installedPath := ""
+	var installedPrevious []byte
+	installedHadExisting := false
 	installIndex := -1
 	if in.AssetID != "" {
 		if len(primaryData) == 0 {
@@ -1450,19 +1591,34 @@ func (s *Service) AcceptTask(ctx context.Context, opts TaskReviewOptions) (domai
 		if err != nil {
 			return domain.Task{}, err
 		}
-		if existing, readErr := os.ReadFile(dest); readErr == nil {
+		info, statErr := os.Lstat(dest)
+		if statErr == nil {
+			if !info.Mode().IsRegular() {
+				return domain.Task{}, domain.E(domain.CodeConflict, "asset destination %s is not a regular file", dest)
+			}
+			existing, readErr := os.ReadFile(dest)
+			if readErr != nil {
+				return domain.Task{}, domain.E(domain.CodeInternal, "read existing asset: %v", readErr).WithCause(readErr)
+			}
+			installedHadExisting = true
+			installedPrevious = existing
 			if sha256String(string(existing)) != sha256String(string(primaryData)) && !opts.Replace {
 				return domain.Task{}, domain.E(domain.CodeConflict, "asset %s already exists with different content", in.AssetID).
 					WithHint("pass --replace to install the accepted output over the existing asset")
 			}
-		} else if !os.IsNotExist(readErr) {
-			return domain.Task{}, domain.E(domain.CodeInternal, "read existing asset: %v", readErr).WithCause(readErr)
+		} else if !os.IsNotExist(statErr) {
+			return domain.Task{}, domain.E(domain.CodeInternal, "inspect existing asset: %v", statErr).WithCause(statErr)
 		}
 		if err := writeFileAtomic(dest, primaryData, 0o644); err != nil {
 			return domain.Task{}, err
 		}
 		check, _, problem := readWorkspaceOutput(filepath.Dir(dest), filepath.Base(dest))
 		if problem != "" || check.SHA256 != sha256String(string(primaryData)) {
+			if installedHadExisting {
+				_ = writeFileAtomic(dest, installedPrevious, 0o644)
+			} else {
+				_ = os.Remove(dest)
+			}
 			return domain.Task{}, domain.E(domain.CodeInternal, "installed asset failed hash verification")
 		}
 		installedPath = dest
@@ -1484,14 +1640,17 @@ func (s *Service) AcceptTask(ctx context.Context, opts TaskReviewOptions) (domai
 	if err := task.Validate(); err != nil {
 		return domain.Task{}, err
 	}
-	db, err := s.DB(ctx)
-	if err != nil {
-		return domain.Task{}, err
-	}
 	ev := s.event(task.ID, "accepted", "output accepted by "+review.Actor, map[string]any{
 		"actor": review.Actor, "notes": review.Notes, "artifacts": artifacts, "installed_path": installedPath,
 	})
 	if err := db.Orchestration().AcceptTask(ctx, task, artifacts, ev); err != nil {
+		if installedPath != "" {
+			if installedHadExisting {
+				_ = writeFileAtomic(installedPath, installedPrevious, 0o644)
+			} else {
+				_ = os.Remove(installedPath)
+			}
+		}
 		return domain.Task{}, err
 	}
 	return task, nil

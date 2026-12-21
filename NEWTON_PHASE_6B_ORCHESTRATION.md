@@ -62,8 +62,15 @@ Agent input (`DelegationInput`):
 Provider input (`ProviderTaskInput`):
 
 ```json
-{"prompt": "Propose a creative direction.", "required_keys": ["direction", "cited"]}
+{"prompt": "Propose a creative direction.", "required_keys": ["name", "decisions"]}
 ```
+
+Provider output is validated against typed domain contracts, not only required
+keys: `creative.direction` must decode as a strict `DirectionProposal` that
+passes `ValidateProposal` and cites only stored recipes, patterns and
+primitives; `creative.interpret` must decode as a strict `MotionInference`
+whose claims cite real project segments with valid ranges, kinds and
+confidence. Unknown fields and fabricated evidence fail validation.
 
 Before execution Newton builds a `TaskContract` from stored facts only:
 project brief and constraints, references, segments, observations with
@@ -73,8 +80,9 @@ contract SHA-256 and provenance counts/citations are stored in the task result.
 
 ## Validation, review and production isolation
 
-- Provider responses must be JSON objects with every requested top-level key.
-  Valid responses are accepted automatically; invalid ones fail with
+- Provider responses must be JSON objects with every requested top-level key
+  and must satisfy the typed domain contract for their task type. Valid
+  responses are accepted automatically; invalid ones fail with
   `failure_class=validation`.
 - Agent runs snapshot the workspace before and after execution (regular files
   only, bounded counts/sizes). `validation.changes` lists created, modified and
@@ -89,7 +97,11 @@ contract SHA-256 and provenance counts/citations are stored in the task result.
 - Accepted primary asset outputs are installed atomically to
   `<home>/assets/<project>/<asset_id>.<ext>`. Replacing a different existing
   asset requires `--replace`. Rejected, pending or failed workspace files are
-  never copied into the asset store and are not accepted artifacts.
+  never copied into the asset store and are not accepted artifacts. A failed
+  acceptance transaction rolls the install back. At render time, an asset
+  with an accepted artifact must resolve to its installed path and match the
+  accepted SHA-256 and size; tampering or an unapproved same-id file fails the
+  render, and the manifest records the accepted task ID.
 - The workflow never renders before an approved storyboard and never renders
   when a delegated task is awaiting approval or failed.
 - Every state change appends an event to the task history. Agent process audit
@@ -161,12 +173,19 @@ agent process runs with the user's OS permissions.
 ## Tests
 
 - `internal/app/orchestration_test.go` covers provider validation and auto
-  acceptance, reference/constraint provenance, deterministic routing, task
-  type and capability rejection, dependencies and blocked tasks, bounded auto
-  retry, explicit retry, timeout, running/pending cancel, workspace change
-  inspection, missing/invalid/symlink outputs, tamper detection, accept/reject,
-  asset installation isolation, workflow approval gates and a full
-  render/QA/export workflow (when FFmpeg is present).
+  acceptance, typed provider rejection, reference/constraint provenance,
+  deterministic routing, task type and capability rejection, dependencies and
+  blocked tasks, bounded auto retry, explicit retry, timeout, running/pending
+  cancel, workspace change inspection, missing/invalid/symlink outputs, tamper
+  detection, accept/reject, asset installation isolation, workflow approval
+  gates and a full render/QA/export workflow (when FFmpeg is present).
+- `internal/app/production_e2e_test.go` runs the Phase 6C reference-to-export
+  workflow with two real FFmpeg reference clips: ingest and analysis, pattern
+  and recipe extraction, evidence retrieval, reference-grounded direction,
+  typed storyboard and approval, delegated asset creation, rejection,
+  acceptance, accepted-asset tamper detection, deterministic render, QA
+  failure and bounded refinement, validation, export and provenance chain
+  checks. It skips when FFmpeg is unavailable.
 - `internal/iface/cli/orchestrate_test.go` runs the CLI end-to-end with a
   helper-process agent and the real SQLite store.
 - `internal/config/provider_agent_test.go` checks the new agent
@@ -175,10 +194,10 @@ agent process runs with the user's OS permissions.
 
 ## Limitations
 
-- Provider output validation checks JSON structure and required keys only; it
-  does not validate semantic content against a JSON Schema. The planner /
-  interpreter pipeline still owns creative direction and storyboard
-  validation.
+- Provider output typed validation covers `creative.direction` and
+  `creative.interpret`; other provider task types still use required-key JSON
+  structure validation. Live OpenCode/model process execution requires an
+  installed executable and endpoint and is not exercised by unit tests.
 - Running-task cancellation relies on cooperative polling and the adapter
   honoring context cancellation; a hard process kill is not used.
 - Workspace snapshots hash regular files up to bounded limits and skip `.git`

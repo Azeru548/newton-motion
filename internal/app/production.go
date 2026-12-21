@@ -292,6 +292,23 @@ func (s *Service) rendererFor(override string) (ports.Renderer, error) {
 // <home>/assets/<projectID>/<id>.<ext>.
 func (s *Service) resolveRenderAssets(ctx context.Context, project domain.Project,
 	brief domain.CreativeBrief, graph domain.SceneGraph, opts RenderOptions) (map[string][]byte, []domain.RenderAsset, []ports.AudioInput, error) {
+	db, err := s.DB(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	artifacts, err := db.Orchestration().ListArtifacts(ctx, project.ID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	acceptedAssets := map[string]domain.TaskArtifact{}
+	for _, artifact := range artifacts {
+		if artifact.AssetID == "" || artifact.InstalledPath == "" {
+			continue
+		}
+		if _, seen := acceptedAssets[artifact.AssetID]; !seen {
+			acceptedAssets[artifact.AssetID] = artifact
+		}
+	}
 	declared := map[string]domain.AssetKind{}
 	for _, asset := range brief.Assets {
 		declared[asset.ID] = asset.Kind
@@ -340,12 +357,35 @@ func (s *Service) resolveRenderAssets(ctx context.Context, project domain.Projec
 		if err != nil {
 			return nil, nil, nil, err
 		}
+		artifact, hasArtifact := acceptedAssets[id]
+		if hasArtifact {
+			if !sameFilePath(path, artifact.InstalledPath) {
+				return nil, nil, nil, domain.E(domain.CodeValidation,
+					"asset %q: accepted artifact from task %s must be rendered from %s, not %s",
+					id, artifact.TaskID, artifact.InstalledPath, path).
+					WithHint("remove the conflicting asset or use a different asset id")
+			}
+		}
+		verifyAccepted := func(digest string, size int64) error {
+			if !hasArtifact {
+				return nil
+			}
+			if digest != artifact.SHA256 || size != artifact.Bytes {
+				return domain.E(domain.CodeValidation,
+					"asset %q: accepted artifact from task %s was modified after acceptance", id, artifact.TaskID).
+					WithHint("re-run and accept the task to restore the validated bytes")
+			}
+			return nil
+		}
 		if kind == domain.AssetAudio {
 			digest, size, err := hashFile(path)
 			if err != nil {
 				return nil, nil, nil, err
 			}
-			inputs = append(inputs, domain.RenderAsset{ID: id, Kind: kind, SHA256: digest, Bytes: size})
+			if err := verifyAccepted(digest, size); err != nil {
+				return nil, nil, nil, err
+			}
+			inputs = append(inputs, domain.RenderAsset{ID: id, Kind: kind, SHA256: digest, Bytes: size, TaskID: artifact.TaskID})
 			audio = append(audio, ports.AudioInput{AssetID: id, Path: path})
 			continue
 		}
@@ -357,8 +397,12 @@ func (s *Service) resolveRenderAssets(ctx context.Context, project domain.Projec
 			return nil, nil, nil, domain.E(domain.CodeValidation, "asset %q exceeds 64 MiB", id)
 		}
 		sum := sha256.Sum256(raw)
+		digest := hex.EncodeToString(sum[:])
+		if err := verifyAccepted(digest, int64(len(raw))); err != nil {
+			return nil, nil, nil, err
+		}
 		inputs = append(inputs, domain.RenderAsset{
-			ID: id, Kind: kind, SHA256: hex.EncodeToString(sum[:]), Bytes: int64(len(raw)),
+			ID: id, Kind: kind, SHA256: digest, Bytes: int64(len(raw)), TaskID: artifact.TaskID,
 		})
 		assets[id] = raw
 	}
@@ -392,6 +436,26 @@ func (s *Service) assetPath(project domain.Project, id string, overrides map[str
 	return "", domain.E(domain.CodeValidation, "asset %q was not found", id).
 		WithHint("place it at <project>/assets/%s.<ext>, in %s, or pass --asset id=path",
 			id, filepath.Join(s.paths.Home, "assets", project.ID.String()))
+}
+
+func sameFilePath(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	ra, errA := filepath.EvalSymlinks(a)
+	if errA != nil {
+		ra = a
+	}
+	rb, errB := filepath.EvalSymlinks(b)
+	if errB != nil {
+		rb = b
+	}
+	ra, errA = filepath.Abs(ra)
+	rb, errB = filepath.Abs(rb)
+	if errA != nil || errB != nil {
+		return filepath.Clean(ra) == filepath.Clean(rb)
+	}
+	return ra == rb
 }
 
 func hashFile(path string) (string, int64, error) {

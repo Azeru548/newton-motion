@@ -377,6 +377,8 @@ type RenderAsset struct {
 	Kind   AssetKind `json:"kind"`
 	SHA256 string    `json:"sha256"`
 	Bytes  int64     `json:"bytes"`
+	// TaskID links an accepted orchestration artifact to the render manifest.
+	TaskID TaskID `json:"task_id,omitempty"`
 }
 
 // SceneDigest records the rendered frame range and hash of one scene.
@@ -416,6 +418,7 @@ type StoryboardRef struct {
 	Revision    int          `json:"revision"`
 	ContentHash string       `json:"content_hash"`
 	BriefHash   string       `json:"brief_hash"`
+	DirectionID DirectionID  `json:"direction_id,omitempty"`
 }
 
 // RenderOutput is the stored artifact metadata.
