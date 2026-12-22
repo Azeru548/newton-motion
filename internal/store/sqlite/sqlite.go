@@ -191,6 +191,19 @@ func (db *DB) pragmaInt(ctx context.Context, handle *sql.DB, name string) (int64
 // Path returns the database file path as given to Open.
 func (db *DB) Path() string { return db.path }
 
+// QueryContext runs a read on the reader pool or the transaction carried by
+// ctx. It exists for derived-index adapters that own tables outside the
+// repositories.
+func (db *DB) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return db.readExec(ctx).QueryContext(ctx, query, args...)
+}
+
+// ExecContext runs a write on the single writer or the transaction carried by
+// ctx. Derived-index adapters use WithTx for schema and batch changes.
+func (db *DB) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	return db.writeExec(ctx).ExecContext(ctx, query, args...)
+}
+
 // Clock returns the clock the store stamps rows with.
 func (db *DB) Clock() ports.Clock { return db.clock }
 

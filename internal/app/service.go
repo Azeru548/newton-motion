@@ -17,7 +17,7 @@ import (
 
 	"newton/internal/config"
 	"newton/internal/domain"
-	"newton/internal/index/vec"
+	"newton/internal/index/fts"
 	"newton/internal/ports"
 	"newton/internal/store/blob"
 	"newton/internal/store/sqlite"
@@ -81,7 +81,9 @@ type Service struct {
 	db *sqlite.DB
 
 	indexMu sync.Mutex
-	idx     *vec.Exact
+	idx     ports.VectorIndex
+	idxKey  string
+	ftsIdx  *fts.Index
 }
 
 // New validates the dependencies and returns the service. It performs no I/O:

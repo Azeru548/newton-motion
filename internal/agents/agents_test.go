@@ -216,6 +216,59 @@ func TestRegistryOpenCodeInvocationAndEvents(t *testing.T) {
 	}
 }
 
+// TestOpenCodeLiveIntegration exercises a real OpenCode CLI process. It is
+// opt-in because it needs the executable and network access to a model.
+// Set NEWTON_TEST_OPENCODE to the absolute opencode path to run it.
+func TestOpenCodeLiveIntegration(t *testing.T) {
+	exe := os.Getenv("NEWTON_TEST_OPENCODE")
+	if exe == "" {
+		t.Skip("set NEWTON_TEST_OPENCODE to the OpenCode executable to run the live test")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cfg := config.Defaults()
+	cfg.Agents = map[string]config.AgentConfig{
+		"opencode": {
+			Kind: "opencode", Executable: exe, AutoApprove: true,
+			TimeoutMS: 90000, MaxOutputBytes: 4 << 20,
+		},
+	}
+	reg, err := New(cfg, home)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	workspace := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
+	defer cancel()
+	result, err := reg.Run(ctx, "opencode", ports.AgentTask{
+		Task:      "Create a file named agent-proof.txt in the current directory containing exactly: newton-opencode-live\nThen reply with exactly: done",
+		Workspace: workspace, Permission: ports.AgentWorkspaceWrite,
+		Timeout: 90 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if result.Status != ports.AgentSucceeded {
+		t.Fatalf("status = %s, error=%s, stderr=%s", result.Status, result.Error, result.Stderr)
+	}
+	data, err := os.ReadFile(filepath.Join(workspace, "agent-proof.txt"))
+	if err != nil {
+		t.Fatalf("agent did not create workspace file: %v", err)
+	}
+	if strings.TrimSpace(string(data)) != "newton-opencode-live" {
+		t.Fatalf("workspace file = %q", data)
+	}
+	if !strings.Contains(result.Stdout, "agent-proof.txt") && !strings.Contains(result.Stdout, "done") {
+		t.Fatalf("stdout has no expected output: %s", result.Stdout)
+	}
+	if len(result.Output) == 0 || !strings.Contains(string(result.Output), `"events"`) {
+		t.Fatalf("parsed events missing: %s", result.Output)
+	}
+	if result.Workspace != workspace || result.Agent != "opencode" {
+		t.Fatalf("result metadata = %+v", result)
+	}
+}
+
 func TestParseOpenCodeEvents(t *testing.T) {
 	data, ok := parseOpenCodeEvents("{\"type\":\"text\",\"part\":{\"text\":\"hello \"}}\nnot json\n{\"type\":\"text\",\"part\":{\"text\":\"world\"}}\n")
 	if !ok {

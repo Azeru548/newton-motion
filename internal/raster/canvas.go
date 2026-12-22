@@ -235,7 +235,23 @@ func decodeImage(raw []byte) (image.Image, error) {
 	if img, err := png.Decode(bytes.NewReader(raw)); err == nil {
 		return img, nil
 	}
-	return jpeg.Decode(bytes.NewReader(raw))
+	if img, err := jpeg.Decode(bytes.NewReader(raw)); err == nil {
+		return img, nil
+	}
+	if bytes.Contains(bytes.ToLower(raw), []byte("<svg")) {
+		cv, err := canvas.ParseSVG(bytes.NewReader(raw))
+		if err != nil {
+			return nil, fmt.Errorf("decode SVG: %w", err)
+		}
+		if cv == nil || cv.W <= 0 || cv.H <= 0 {
+			return nil, fmt.Errorf("decode SVG: missing width or height")
+		}
+		// ParseSVG keeps SVG user units as millimetres on the canvas. A
+		// resolution of 96/25.4 reproduces the normal 96-DPI pixel size.
+		svgDPMM := canvas.DPMM(96.0 / 25.4)
+		return rasterizer.Draw(cv, svgDPMM, canvas.SRGBColorSpace{}), nil
+	}
+	return nil, fmt.Errorf("unsupported image format (want PNG, JPEG or SVG)")
 }
 
 // fitImage scales src into a transparent box of exactly w*h pixels using

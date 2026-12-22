@@ -188,6 +188,29 @@ func (c Config) validate(label func(key string) string) error {
 		add("asr.timeout_ms", "must be %d-%d, got %d", minASRTimeoutMS, maxASRTimeoutMS, c.ASR.TimeoutMS)
 	}
 
+	// Embed is optional. A half-configured endpoint fails at load, not on the
+	// first analysis or search that needs an embedding.
+	if c.Embed.BaseURL != "" {
+		if problem := urlProblem(c.Embed.BaseURL); problem != "" {
+			add("embed.base_url", "%s", problem)
+		}
+		if strings.TrimSpace(c.Embed.Model) == "" {
+			add("embed.model", "must not be empty when embed.base_url is set")
+		}
+		if c.Embed.Dim < 1 || c.Embed.Dim > 8192 {
+			add("embed.dim", "must be 1-8192 when embed.base_url is set, got %d", c.Embed.Dim)
+		}
+	}
+	if strings.TrimSpace(c.Embed.APIKeyEnv) != "" && !isEnvName(c.Embed.APIKeyEnv) {
+		add("embed.api_key_env", "must be an environment variable name, got %q", c.Embed.APIKeyEnv)
+	}
+	if len(c.Embed.Revision) > 64 {
+		add("embed.revision", "must be at most 64 characters, got %d", len(c.Embed.Revision))
+	}
+	if c.Embed.TimeoutMS < minASRTimeoutMS || c.Embed.TimeoutMS > maxASRTimeoutMS {
+		add("embed.timeout_ms", "must be %d-%d, got %d", minASRTimeoutMS, maxASRTimeoutMS, c.Embed.TimeoutMS)
+	}
+
 	// The LLM section is optional and only read by explicit --interpret. A
 	// half-configured endpoint is still a load error, so interpretation never
 	// silently falls back to fabricating knowledge.

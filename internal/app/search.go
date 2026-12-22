@@ -171,18 +171,59 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResult, 
 		ids[i] = c.segment.ID
 		byID[c.segment.ID] = c
 	}
+	// Hybrid retrieval: vector KNN and FTS5 BM25 each rank inside the same
+	// filter-resolved id set, then reciprocal-rank fusion combines them without
+	// comparing incomparable raw scores. FTS failure is not silently hidden;
+	// the index is created on demand by ftsIndex.
+	retrieveK := k * 2
+	if retrieveK > 100 {
+		retrieveK = 100
+	}
 	vectorHits, err := index.Query(ctx, ports.VectorQuery{
-		Vector: vectors[0], K: k, IDs: ids, OwnerKind: ports.OwnerSegment,
+		Vector: vectors[0], K: retrieveK, IDs: ids, OwnerKind: ports.OwnerSegment,
 	})
 	if err != nil {
 		return SearchResult{}, err
 	}
+	searchIndex, err := s.ftsIndex(ctx)
+	if err != nil {
+		return SearchResult{}, err
+	}
+	lexicalHits, err := searchIndex.Query(ctx, ports.OwnerSegment, result.Query, ids, retrieveK)
+	if err != nil {
+		return SearchResult{}, err
+	}
+	const rrfK = 60.0
+	scores := make(map[string]float64, len(vectorHits)+len(lexicalHits))
 	for _, hit := range vectorHits {
-		c, ok := byID[hit.OwnerID]
+		scores[hit.OwnerID] += 1.0 / (rrfK + float64(hit.Rank))
+	}
+	for _, hit := range lexicalHits {
+		scores[hit.OwnerID] += 1.0 / (rrfK + float64(hit.Rank))
+	}
+	type fusedHit struct {
+		id    string
+		score float64
+	}
+	fused := make([]fusedHit, 0, len(scores))
+	for id, score := range scores {
+		fused = append(fused, fusedHit{id: id, score: score})
+	}
+	sort.SliceStable(fused, func(i, j int) bool {
+		if fused[i].score != fused[j].score {
+			return fused[i].score > fused[j].score
+		}
+		return fused[i].id < fused[j].id
+	})
+	for i, hit := range fused {
+		if i >= k {
+			break
+		}
+		c, ok := byID[hit.id]
 		if !ok {
 			continue
 		}
-		result.Hits = append(result.Hits, makeHit(c.ref, c.segment, c.scene, round3(hit.Score)))
+		result.Hits = append(result.Hits, makeHit(c.ref, c.segment, c.scene, round3(hit.score)))
 	}
 	result.Returned = len(result.Hits)
 	return result, nil

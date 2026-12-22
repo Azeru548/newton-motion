@@ -309,12 +309,12 @@ func TestSearchAppliesFiltersBeforeRanking(t *testing.T) {
 func TestSearchRejectsAnUnimplementedBackend(t *testing.T) {
 	service, work := newTestService(t)
 	project := mustProject(t, service, work)
-	service.cfg.Config.Index.VectorBackend = config.VectorVec0
+	service.cfg.Config.Index.VectorBackend = "bogus"
 	_, err := service.Search(context.Background(), SearchRequest{
 		ProjectRef: project.ID.String(), Query: "anything",
 	})
 	if err == nil {
-		t.Fatal("Search() used the exact backend despite index.vector_backend = vec0")
+		t.Fatal("Search() accepted an unknown vector backend")
 	}
 	if domain.CodeOf(err) != domain.CodeCapability {
 		t.Fatalf("code = %q, want capability", domain.CodeOf(err))

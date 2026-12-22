@@ -81,6 +81,30 @@ func TestCanvasRendersDeterministically(t *testing.T) {
 	}
 }
 
+func TestCanvasRendersSVGImages(t *testing.T) {
+	backend, err := NewCanvas()
+	if err != nil {
+		t.Fatalf("NewCanvas: %v", err)
+	}
+	svg := []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20" viewBox="0 0 40 20"><rect width="40" height="20" fill="#ff0000"/></svg>`)
+	plan := domain.FramePlan{
+		SchemaVersion: domain.FramePlanSchemaVersion, Width: 40, Height: 20,
+		Rate: domain.Rate{Num: 30, Den: 1},
+		Ops: []domain.DrawOp{
+			{Kind: domain.DrawRect, W: 40, H: 20, Fill: domain.RGBA{A: 255}, Opacity: 1},
+			{Kind: domain.DrawImage, X: 0, Y: 0, W: 40, H: 20, Opacity: 1, AssetID: "hero", Fit: "fill"},
+		},
+	}
+	img, err := backend.Render(context.Background(), plan, map[string][]byte{"hero": svg})
+	if err != nil {
+		t.Fatalf("Render SVG: %v", err)
+	}
+	got := img.RGBAAt(20, 10)
+	if got.R < 200 || got.G > 40 || got.B > 40 || got.A != 255 {
+		t.Fatalf("SVG pixel = %+v, want opaque red", got)
+	}
+}
+
 func TestCanvasHonoursClipAndMissingAsset(t *testing.T) {
 	backend, _ := NewCanvas()
 	plan := domain.FramePlan{

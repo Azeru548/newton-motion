@@ -56,6 +56,23 @@ type StageRun struct {
 	FinishedAt *domain.Millis
 }
 
+// JobRecord is one durable job row exposed by the job API. Payload and Result
+// are JSON documents; Error is a redacted human-readable message.
+type JobRecord struct {
+	ID          string          `json:"id"`
+	Kind        string          `json:"kind"`
+	ProjectID   string          `json:"project_id,omitempty"`
+	Payload     json.RawMessage `json:"payload,omitempty"`
+	State       string          `json:"state"`
+	Progress    int             `json:"progress"`
+	Message     string          `json:"message,omitempty"`
+	Error       string          `json:"error,omitempty"`
+	Result      json.RawMessage `json:"result,omitempty"`
+	Idempotency string          `json:"idempotency_key,omitempty"`
+	CreatedAt   int64           `json:"created_at"`
+	UpdatedAt   int64           `json:"updated_at"`
+}
+
 // JobRepo persists ingest runs and their stage checkpoints. Phase 1 uses the
 // job row as the stable, queryable identity of a reference's analysis:
 // `ingest:<reference id>` is deterministic, so a re-run updates the same row
@@ -86,6 +103,164 @@ func (r *JobRepo) UpsertJob(ctx context.Context, jobID, projectID string, payloa
 		return domain.E(domain.CodeInternal, "upsert ingest job %s: %v", jobID, err).WithCause(err)
 	}
 	return nil
+}
+
+// EnqueueJob inserts a new queued job. id and kind are required.
+func (r *JobRepo) EnqueueJob(ctx context.Context, rec JobRecord) error {
+	if rec.ID == "" || rec.Kind == "" {
+		return domain.E(domain.CodeValidation, "job id and kind are required")
+	}
+	if len(rec.Payload) == 0 {
+		rec.Payload = json.RawMessage(`{}`)
+	}
+	now := r.db.clock.Now().UnixMilli()
+	if rec.CreatedAt == 0 {
+		rec.CreatedAt = now
+	}
+	rec.UpdatedAt = now
+	if rec.State == "" {
+		rec.State = "queued"
+	}
+	_, err := r.db.writeExec(ctx).ExecContext(ctx,
+		`INSERT INTO job (id, kind, project_id, payload_json, idempotency_key, state,
+			priority, attempts, progress, message, error_json, result_json, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, NULL, ?, ?)`,
+		rec.ID, rec.Kind, nullString(stringPtrOrNil(rec.ProjectID)), string(rec.Payload),
+		nullString(stringPtrOrNil(rec.Idempotency)), rec.State, float64(rec.Progress),
+		nullString(stringPtrOrNil(rec.Message)), nullString(stringPtrOrNil(rec.Error)),
+		rec.CreatedAt, rec.UpdatedAt)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return domain.E(domain.CodeConflict, "job %s already exists", rec.ID).WithCause(err)
+		}
+		return domain.E(domain.CodeInternal, "enqueue job %s: %v", rec.ID, err).WithCause(err)
+	}
+	return nil
+}
+
+// UpdateJobProgress updates state, progress percent, and message.
+func (r *JobRepo) UpdateJobProgress(ctx context.Context, id, state string, progress int, message string) error {
+	_, err := r.db.writeExec(ctx).ExecContext(ctx,
+		`UPDATE job SET state = ?, progress = ?, message = ?, updated_at = ? WHERE id = ?`,
+		state, float64(progress), nullString(stringPtrOrNil(message)), r.db.clock.Now().UnixMilli(), id)
+	if err != nil {
+		return domain.E(domain.CodeInternal, "update job %s progress: %v", id, err).WithCause(err)
+	}
+	return nil
+}
+
+// FinishJob records a terminal state and result or error document. A successful
+// job records 100 percent progress; failures keep the last progress value.
+func (r *JobRepo) FinishJob(ctx context.Context, id, state string, result json.RawMessage, message, errText string) error {
+	if len(result) == 0 {
+		result = json.RawMessage(`{}`)
+	}
+	progress := 100.0
+	if state == JobFailed || state == JobCanceled {
+		progress = -1 // sentinel: leave progress unchanged via CASE below
+	}
+	const q = `UPDATE job SET state = ?, result_json = ?, message = ?, error_json = ?,
+		progress = CASE WHEN ? < 0 THEN progress ELSE ? END,
+		attempts = attempts + 1, updated_at = ? WHERE id = ?`
+	_, err := r.db.writeExec(ctx).ExecContext(ctx, q, state, string(result),
+		nullString(stringPtrOrNil(message)), nullString(stringPtrOrNil(errText)),
+		progress, progress, r.db.clock.Now().UnixMilli(), id)
+	if err != nil {
+		return domain.E(domain.CodeInternal, "finish job %s: %v", id, err).WithCause(err)
+	}
+	return nil
+}
+
+// FindJobByIdempotency returns the job for a non-empty idempotency key.
+func (r *JobRepo) FindJobByIdempotency(ctx context.Context, key string) (JobRecord, bool, error) {
+	if key == "" {
+		return JobRecord{}, false, nil
+	}
+	const q = `SELECT id, kind, COALESCE(project_id, ''), payload_json,
+		COALESCE(idempotency_key, ''), state, progress, COALESCE(message, ''),
+		COALESCE(error_json, ''), COALESCE(result_json, ''), created_at, updated_at
+		FROM job WHERE idempotency_key = ?`
+	rec, err := scanJob(r.db.readExec(ctx).QueryRowContext(ctx, q, key))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return JobRecord{}, false, nil
+		}
+		return JobRecord{}, false, err
+	}
+	return rec, true, nil
+}
+
+// GetJob loads one job by id.
+func (r *JobRepo) GetJob(ctx context.Context, id string) (JobRecord, error) {
+	const q = `SELECT id, kind, COALESCE(project_id, ''), payload_json,
+		COALESCE(idempotency_key, ''), state, progress, COALESCE(message, ''),
+		COALESCE(error_json, ''), COALESCE(result_json, ''), created_at, updated_at
+		FROM job WHERE id = ?`
+	rec, err := scanJob(r.db.readExec(ctx).QueryRowContext(ctx, q, id))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return JobRecord{}, domain.E(domain.CodeNotFound, "job %s does not exist", id)
+		}
+		return JobRecord{}, err
+	}
+	return rec, nil
+}
+
+// ListJobs returns recent jobs, newest first. limit <= 0 defaults to 20.
+func (r *JobRepo) ListJobs(ctx context.Context, projectID string, limit int) ([]JobRecord, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	const q = `SELECT id, kind, COALESCE(project_id, ''), payload_json,
+		COALESCE(idempotency_key, ''), state, progress, COALESCE(message, ''),
+		COALESCE(error_json, ''), COALESCE(result_json, ''), created_at, updated_at
+		FROM job WHERE (? = '' OR project_id = ?)
+		ORDER BY created_at DESC, id DESC LIMIT ?`
+	rows, err := r.db.readExec(ctx).QueryContext(ctx, q, projectID, projectID, limit)
+	if err != nil {
+		return nil, wrapQueryError("list jobs", err)
+	}
+	defer rows.Close()
+	var out []JobRecord
+	for rows.Next() {
+		rec, err := scanJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, wrapQueryError("list jobs", err)
+	}
+	return out, nil
+}
+
+func scanJob(row rowScanner) (JobRecord, error) {
+	var (
+		rec       JobRecord
+		payload   sql.NullString
+		state     string
+		progress  float64
+		errorText string
+		result    sql.NullString
+	)
+	if err := row.Scan(&rec.ID, &rec.Kind, &rec.ProjectID, &payload, &rec.Idempotency,
+		&state, &progress, &rec.Message, &errorText, &result, &rec.CreatedAt, &rec.UpdatedAt); err != nil {
+		return JobRecord{}, wrapQueryError("scan job", err)
+	}
+	rec.State = state
+	rec.Progress = int(progress)
+	rec.Error = errorText
+	if payload.Valid {
+		rec.Payload = json.RawMessage(payload.String)
+	}
+	if result.Valid && result.String != "" {
+		rec.Result = json.RawMessage(result.String)
+	}
+	return rec, nil
 }
 
 // SetJobState records the terminal state of an ingest run. message is stored as

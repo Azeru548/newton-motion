@@ -188,16 +188,21 @@ agent process runs with the user's OS permissions.
   checks. It skips when FFmpeg is unavailable.
 - `internal/iface/cli/orchestrate_test.go` runs the CLI end-to-end with a
   helper-process agent and the real SQLite store.
+- `internal/agents/agents_test.go` includes an opt-in live OpenCode test
+  (`NEWTON_TEST_OPENCODE=/path/to/opencode`), which creates a workspace file,
+  parses the JSON event stream, and checks process metadata.
 - `internal/config/provider_agent_test.go` checks the new agent
   `capabilities` and `task_types` configuration and validation.
 - Phase 0–6A tests remain in place and run unchanged.
 
 ## Limitations
 
-- Provider output typed validation covers `creative.direction` and
-  `creative.interpret`; other provider task types still use required-key JSON
-  structure validation. Live OpenCode/model process execution requires an
-  installed executable and endpoint and is not exercised by unit tests.
+- Provider output typed validation covers every provider task type currently
+  defined: `creative.direction` and `creative.interpret`. Agent task outputs
+  are validated through workspace snapshots and expected-file checks.
+- A real OpenCode 1.19.6 process was verified live against OpenCode's built-in
+  free model. Live hosted model-provider execution still requires credentials
+  and an endpoint; the HTTP adapter is covered by local server tests.
 - Running-task cancellation relies on cooperative polling and the adapter
   honoring context cancellation; a hard process kill is not used.
 - Workspace snapshots hash regular files up to bounded limits and skip `.git`

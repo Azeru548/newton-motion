@@ -362,9 +362,14 @@ func (s *Service) DeleteReference(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	identity := hashEmbedderIdentity()
+	identity := s.embedderIdentity()
 	if err := db.Embeddings().DeleteForOwners(ctx, identity, ports.OwnerSegment, shotIDs); err != nil {
 		return err
+	}
+	if searchIndex, err := s.ftsIndex(ctx); err == nil {
+		if err := searchIndex.Delete(ctx, ports.OwnerSegment, shotIDs); err != nil {
+			return err
+		}
 	}
 	return db.References().Delete(ctx, refID)
 }

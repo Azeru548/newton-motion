@@ -59,13 +59,14 @@ func TestLoadDefaults(t *testing.T) {
 		t.Fatalf("Sources = %v, want every key from %q", got.Sources, SourceDefault)
 	}
 
-	// 25 default leaves: project.{fps,size}, analysis.{level,proxy_height,
+	// 31 default leaves: project.{fps,size}, analysis.{level,proxy_height,
 	// scdet_threshold}, asr.{base_url,model,api_key_env,language,timeout_ms},
+	// embed.{base_url,model,api_key_env,dim,revision,timeout_ms},
 	// llm.{base_url,model,api_key_env,timeout_ms}, index.vector_backend,
 	// render.{raster,codec,format,crf,preset,bitrate_kbps,keep_frames,
 	// chrome_path}, qa.profile and budget.per_render_usd.
-	if len(got.Sources) != 25 {
-		t.Fatalf("Sources has %d keys, want 25: %v", len(got.Sources), got.Sources)
+	if len(got.Sources) != 31 {
+		t.Fatalf("Sources has %d keys, want 31: %v", len(got.Sources), got.Sources)
 	}
 
 	wantPaths := Paths{

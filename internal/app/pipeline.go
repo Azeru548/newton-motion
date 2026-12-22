@@ -521,10 +521,18 @@ func (p *pipeline) indexScenes(ctx context.Context) (stageOutcome, error) {
 	if err != nil {
 		return stageOutcome{}, err
 	}
-	// Embeddings are a derived index with no foreign key to segment, so stale
-	// vectors from a previous, longer shot list are removed explicitly.
+	searchIndex, err := p.svc.ftsIndex(ctx)
+	if err != nil {
+		return stageOutcome{}, err
+	}
+	// Embeddings and search documents are derived indexes with no foreign key
+	// to segment, so stale rows from a previous, longer shot list are removed
+	// explicitly.
 	if len(p.oldShotIDs) > 0 {
 		if err := db.Embeddings().DeleteForOwners(ctx, embedder.Identity(), ports.OwnerSegment, p.oldShotIDs); err != nil {
+			return stageOutcome{}, err
+		}
+		if err := searchIndex.Delete(ctx, ports.OwnerSegment, p.oldShotIDs); err != nil {
 			return stageOutcome{}, err
 		}
 	}
@@ -543,6 +551,9 @@ func (p *pipeline) indexScenes(ctx context.Context) (stageOutcome, error) {
 		}
 	}
 	if err := index.Upsert(ctx, items); err != nil {
+		return stageOutcome{}, err
+	}
+	if err := searchIndex.Upsert(ctx, sceneSearchDocs(p.shotIDs, p.scenes)); err != nil {
 		return stageOutcome{}, err
 	}
 	return stageOutcome{data: map[string]any{"rows": len(items), "model": embedder.Identity().Model}}, nil
@@ -592,6 +603,10 @@ func (s *Service) repairIndex(ctx context.Context, ref domain.Reference) (Import
 	if err != nil {
 		return ImportResult{}, err
 	}
+	searchIndex, err := s.ftsIndex(ctx)
+	if err != nil {
+		return ImportResult{}, err
+	}
 	texts := make([]string, len(scenes))
 	for i, scene := range scenes {
 		texts[i] = sceneEmbeddingText(scene)
@@ -605,6 +620,13 @@ func (s *Service) repairIndex(ctx context.Context, ref domain.Reference) (Import
 		items[i] = ports.VectorItem{OwnerKind: ports.OwnerSegment, OwnerID: scenes[i].SegmentID, Vector: vector}
 	}
 	if err := index.Upsert(ctx, items); err != nil {
+		return ImportResult{}, err
+	}
+	ids := make([]string, len(scenes))
+	for i, scene := range scenes {
+		ids[i] = scene.SegmentID
+	}
+	if err := searchIndex.Upsert(ctx, sceneSearchDocs(ids, scenes)); err != nil {
 		return ImportResult{}, err
 	}
 	return ImportResult{Reference: ref, Segments: len(scenes), Stages: s.referenceStages(ctx, ref.ID)}, nil

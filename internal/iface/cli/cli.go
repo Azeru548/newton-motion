@@ -116,6 +116,9 @@ func (a *appCLI) newRoot() *cobra.Command {
 	root.AddCommand(a.newOutputCmd())
 	root.AddCommand(a.newAgentCmd())
 	root.AddCommand(a.newOrchestrateCmd())
+	root.AddCommand(a.newMCPCmd())
+	root.AddCommand(a.newTUICmd())
+	root.AddCommand(a.newSchemaCmd())
 	return root
 }
 

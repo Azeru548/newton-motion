@@ -51,6 +51,7 @@ type Config struct {
 	Roles    map[string]string `toml:"roles"`
 	Analysis AnalysisConfig    `toml:"analysis"`
 	ASR      ASRConfig         `toml:"asr"`
+	Embed    EmbedConfig       `toml:"embed"`
 	LLM      LLMConfig         `toml:"llm"`
 	// Providers are independently configured model-provider instances. A
 	// role in [roles] names one as "provider/model". Only the
@@ -108,6 +109,22 @@ type ASRConfig struct {
 
 // Enabled reports whether a transcription endpoint is configured.
 func (a ASRConfig) Enabled() bool { return a.BaseURL != "" }
+
+// EmbedConfig configures the optional OpenAI-compatible embedding endpoint.
+// When BaseURL is empty Newton uses its deterministic hash embedder. Dim is
+// required for a hosted model so the vector index can reject mismatched rows
+// instead of mixing incompatible identities.
+type EmbedConfig struct {
+	BaseURL   string `toml:"base_url"`
+	Model     string `toml:"model"`
+	APIKeyEnv string `toml:"api_key_env"`
+	Dim       int    `toml:"dim"`
+	Revision  string `toml:"revision"`
+	TimeoutMS int    `toml:"timeout_ms"`
+}
+
+// Enabled reports whether a hosted embedding endpoint is configured.
+func (e EmbedConfig) Enabled() bool { return e.BaseURL != "" }
 
 // LLMConfig is the Phase 0–5 single-endpoint configuration. It remains a
 // complete, backward-compatible provider definition: when it is enabled it
@@ -282,6 +299,14 @@ func defaultLayer() map[string]any {
 			"api_key_env": "OPENAI_API_KEY",
 			"language":    "",
 			"timeout_ms":  int64(120000),
+		},
+		"embed": map[string]any{
+			"base_url":    "",
+			"model":       "",
+			"api_key_env": "OPENAI_API_KEY",
+			"dim":         int64(0),
+			"revision":    "1",
+			"timeout_ms":  int64(60000),
 		},
 		"llm": map[string]any{
 			"base_url":    "",

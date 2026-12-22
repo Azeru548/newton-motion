@@ -10,10 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"newton/internal/config"
 	"newton/internal/domain"
-	"newton/internal/embed"
-	"newton/internal/index/vec"
 	"newton/internal/store/blob"
 	"newton/internal/store/sqlite"
 )
@@ -375,24 +372,8 @@ func (s *Service) checkTools(ctx context.Context) Check {
 // that is configured but not implemented is a warning, not a failure: the rest
 // of the library still works, and the fix is configuration.
 func (s *Service) checkIndex(ctx context.Context) Check {
-	backend := s.cfg.Config.Index.VectorBackend
-	if backend != config.VectorExact {
-		return Check{
-			Name: CheckIndex, Status: StatusWarn,
-			Detail: fmt.Sprintf("vector_backend = %q is not implemented", backend),
-			Hint:   "set index.vector_backend = \"exact\"",
-		}
-	}
-	db, err := s.DB(ctx)
+	index, _, err := s.vectorIndex(ctx)
 	if err != nil {
-		return Check{
-			Name: CheckIndex, Status: StatusFail,
-			Detail: firstMessage(err), Hint: hintOf(err),
-		}
-	}
-	embedder := embed.NewHash(embed.DefaultDim)
-	index := vec.New(db)
-	if err := index.Ensure(ctx, embedder.Identity()); err != nil {
 		return Check{
 			Name: CheckIndex, Status: StatusFail,
 			Detail: firstMessage(err), Hint: hintOf(err),
@@ -406,10 +387,21 @@ func (s *Service) checkIndex(ctx context.Context) Check {
 		}
 	}
 	identity := stats.Identity
+	ftsCount := 0
+	if searchIndex, ferr := s.ftsIndex(ctx); ferr == nil {
+		ftsCount, _ = searchIndex.Stats(ctx)
+	}
+	if stats.Backend == "vec0" {
+		return Check{
+			Name: CheckIndex, Status: StatusPass,
+			Detail: fmt.Sprintf("vec0: %d vectors, dim %d; embedder %s/%s; fts5: %d documents",
+				stats.Rows, stats.Dim, identity.Model, identity.Revision, ftsCount),
+		}
+	}
 	return Check{
 		Name: CheckIndex, Status: StatusPass,
-		Detail: fmt.Sprintf("exact: %d vectors, dim %d, %d bytes; embedder %s/%s",
-			stats.Rows, stats.Dim, stats.Bytes, identity.Model, identity.Revision),
+		Detail: fmt.Sprintf("exact: %d vectors, dim %d, %d bytes; embedder %s/%s; fts5: %d documents",
+			stats.Rows, stats.Dim, stats.Bytes, identity.Model, identity.Revision, ftsCount),
 	}
 }
 
